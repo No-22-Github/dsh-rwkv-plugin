@@ -72,6 +72,8 @@ const { values, positionals } = parseArgs({
     'current-date': { type: 'boolean', default: false },
     // IANA zone for the date line and for DSH itself (TZ, so bash's `date` agrees).
     'time-zone': { type: 'string' },
+    // Compress rwkv_lightning /v1/batch/completions payloads >= 4 KB with gzip (level 1).
+    'compress-request': { type: 'boolean' },
     // Experiment only: JSON object of extra rwkv-llm config keys (e.g. taskContract, toolOverrides).
     'plugin-config': { type: 'string' },
     // Multi-session daemon plugin path/URL: disables one-shot runner and serves JSON-RPC on stdio.
@@ -169,6 +171,9 @@ const resolvedBackboneMax = values['worklist-backbone-max'] !== undefined
 const resolvedHardCap = values['worklist-hard-cap'] !== undefined
   ? Number(values['worklist-hard-cap'])
   : typeof extraPluginConfig.worklistHardCapTokens === 'number' ? extraPluginConfig.worklistHardCapTokens : undefined
+const resolvedCompressRequest = values['compress-request'] !== undefined
+  ? values['compress-request']
+  : typeof extraPluginConfig.compressRequest === 'boolean' ? extraPluginConfig.compressRequest : undefined
 if (resolvedMinFold !== undefined && (!Number.isInteger(resolvedMinFold) || resolvedMinFold < 0)) {
   throw new Error(`--worklist-min-fold must be a non-negative integer (got ${String(resolvedMinFold)})`)
 }
@@ -207,6 +212,7 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
   ...(resolvedExemptTokens === undefined ? [] : [`${indent}worklistExemptResultTokens: ${resolvedExemptTokens}`]),
   ...(resolvedBackboneMax === undefined ? [] : [`${indent}worklistBackboneMaxTokens: ${resolvedBackboneMax}`]),
   ...(resolvedHardCap === undefined ? [] : [`${indent}worklistHardCapTokens: ${resolvedHardCap}`]),
+  ...(resolvedCompressRequest === undefined ? [] : [`${indent}compressRequest: ${resolvedCompressRequest}`]),
   ...(values['time-zone'] ? [`${indent}timeZone: ${json(values['time-zone'])}`] : []),
   ...(values['trace-dir'] ? [`${indent}traceDir: ${json(resolve(values['trace-dir']))}`] : []),
   ...Object.entries(extraPluginConfig)
@@ -220,6 +226,7 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
       'worklistExemptResultTokens',
       'worklistBackboneMaxTokens',
       'worklistHardCapTokens',
+      'compressRequest',
     ].includes(key))
     .map(([key, value]) => `${indent}${key}: ${json(value)}`),
   `${indent}models:`,

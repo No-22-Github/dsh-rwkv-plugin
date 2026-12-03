@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { test } from 'node:test'
+import { gunzipSync } from 'node:zlib'
 import { LightningClient } from '../src/backend/lightning.ts'
+import { COMPRESS_REQUEST_MIN_BYTES } from '../src/core/defaults.ts'
 import { Config } from '../src/index.ts'
 import { handleServerRoute } from '../src/routes.ts'
 import { normalizeBaseURL } from '../src/client/url.ts'
@@ -162,6 +164,57 @@ test('lightning client sends accept-encoding identity by default on adapter list
     const custom = new LightningClient({ baseURL: url, model: 'm', headers: { 'Accept-Encoding': 'gzip' } })
     await custom.listAdapters()
     assert.equal(encodings[1], 'gzip')
+  } finally {
+    server.close()
+  }
+})
+
+test('lightning client optional gzip request compression respects default off, 4 KB threshold, and identity SSE', async () => {
+  assert.equal(Config({}).compressRequest.get(), false)
+
+  const seen: { contentEncoding: string | undefined; acceptEncoding: string | undefined; raw: Buffer }[] = []
+  const server = createServer(async (request, response) => {
+    const raw = await body(request)
+    seen.push({
+      contentEncoding: typeof request.headers['content-encoding'] === 'string' ? request.headers['content-encoding'] : undefined,
+      acceptEncoding: typeof request.headers['accept-encoding'] === 'string' ? request.headers['accept-encoding'] : undefined,
+      raw,
+    })
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.end('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n')
+  })
+  const url = await listen(server)
+  const sampling = { temperature: 1, topK: 1, topP: 1, presencePenalty: 0, frequencyPenalty: 0, penaltyDecay: 1 }
+  const longPrompt = 'User: inspect long file content\n'.repeat(250) // > 7.5 KB UTF-8 (> COMPRESS_REQUEST_MIN_BYTES)
+  assert.ok(Buffer.byteLength(longPrompt, 'utf8') >= COMPRESS_REQUEST_MIN_BYTES)
+
+  try {
+    // 1. Default off: >= 4 KB payload stays raw JSON with no Content-Encoding.
+    const defaultClient = new LightningClient({ baseURL: url, model: 'm' })
+    const r1 = await defaultClient.generate({ prompt: longPrompt, maxTokens: 16, stops: [], sampling })
+    assert.equal(r1.text, 'ok')
+    assert.equal(seen[0]!.contentEncoding, undefined)
+    assert.equal(seen[0]!.acceptEncoding, 'identity')
+    const rawPayload = seen[0]!.raw.toString('utf8')
+    assert.equal((JSON.parse(rawPayload) as { contents: string[] }).contents[0], longPrompt)
+
+    // 2. Enabled, < 4 KB: stays raw JSON with no Content-Encoding.
+    const gzipClient = new LightningClient({ baseURL: url, model: 'm', compressRequest: true })
+    const r2 = await gzipClient.generate({ prompt: 'short prompt', maxTokens: 16, stops: [], sampling })
+    assert.equal(r2.text, 'ok')
+    assert.equal(seen[1]!.contentEncoding, undefined)
+    assert.equal(seen[1]!.acceptEncoding, 'identity')
+    assert.ok(seen[1]!.raw.byteLength < COMPRESS_REQUEST_MIN_BYTES)
+    assert.equal((JSON.parse(seen[1]!.raw.toString('utf8')) as { contents: string[] }).contents[0], 'short prompt')
+
+    // 3. Enabled, >= 4 KB: gzipped with Content-Encoding: gzip, Accept-Encoding: identity, byte-identical gunzip.
+    const r3 = await gzipClient.generate({ prompt: longPrompt, maxTokens: 16, stops: [], sampling })
+    assert.equal(r3.text, 'ok')
+    assert.equal(seen[2]!.contentEncoding, 'gzip')
+    assert.equal(seen[2]!.acceptEncoding, 'identity')
+    assert.ok(seen[2]!.raw.byteLength < seen[0]!.raw.byteLength, 'gzipped payload must be smaller than raw JSON')
+    const decompressed = gunzipSync(seen[2]!.raw).toString('utf8')
+    assert.equal(decompressed, rawPayload)
   } finally {
     server.close()
   }

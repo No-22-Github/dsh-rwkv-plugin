@@ -73,6 +73,7 @@ export interface AdapterSettings {
   readonly currentDate?: boolean
   readonly timeZone?: string
   readonly loopGuard: boolean
+  readonly compressRequest?: boolean
   readonly traces?: TraceLocation
   readonly relay?: RelayOptions
   readonly worklist?: WorklistOptions
@@ -142,7 +143,8 @@ export class RwkvAdapter extends LlmAdapter {
   }
 
   client(config: ModelConfig): Generator {
-    const key = JSON.stringify([config, this.settings.loopGuard])
+    const compressRequest = this.settings.compressRequest ?? false
+    const key = JSON.stringify([config, this.settings.loopGuard, compressRequest])
     let client = this.clients.get(key)
     if (client !== undefined) return client
     const adapterId = config.adapterId ?? config.adapter?.id
@@ -166,6 +168,7 @@ export class RwkvAdapter extends LlmAdapter {
         ...adapterId ? { adapterId } : {},
         ...config.headers ? { headers: config.headers } : {},
         loopGuard: this.settings.loopGuard,
+        compressRequest,
       })
     }
     this.clients.set(key, client)

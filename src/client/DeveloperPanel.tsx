@@ -15,6 +15,7 @@ export interface DeveloperSettings {
   traceDir: string
   outputRepairs: boolean
   guards: boolean
+  compressRequest: boolean
   /** File editing mode; edits `editMode` in the Host schema. */
   editMode: 'tolerant' | 'line-edit' | 'literal'
   /** Context management mode; edits `historyMode` in the Host schema. */
@@ -30,6 +31,7 @@ export const DEVELOPER_DEFAULTS: DeveloperSettings = {
   traceDir: '',
   outputRepairs: true,
   guards: true,
+  compressRequest: false,
   editMode: 'tolerant',
   historyMode: 'auto-fold',
   worklistMinFoldTokens: 8000,
@@ -394,6 +396,10 @@ export function DeveloperCard(props: {
           <Toggle
             label="插件修复" checked={settings.guards} disabled={off} onChange={value => { void set('guards', value) }}
             hint="格式重问、防重复调用与强制收尾。"
+          />
+          <Toggle
+            label="长请求 Gzip 压缩" checked={settings.compressRequest} disabled={off} onChange={value => { void set('compressRequest', value) }}
+            hint="请求体 ≥ 4 KB 时启用 gzip（level 1）压缩，需网关或后端支持解压。"
           />
           <Traces recording={settings.recordTraces} />
         </div>

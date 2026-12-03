@@ -4,6 +4,8 @@
 
 import { openAsBlob } from 'node:fs'
 import { basename } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import { COMPRESS_REQUEST_MIN_BYTES, DEFAULT_COMPRESS_REQUEST } from '../core/defaults.ts'
 import {
   BackendError,
   responseError,
@@ -33,6 +35,8 @@ export interface LightningConfig {
   readonly stopTokens?: readonly number[]
   readonly headers?: Readonly<Record<string, string>>
   readonly loopGuard?: boolean
+  /** Compress `/v1/batch/completions` JSON bodies >= 4 KB with gzip level 1 (default false). */
+  readonly compressRequest?: boolean
 }
 
 export interface AdapterInfo {
@@ -90,13 +94,18 @@ export class LightningClient implements Generator {
       ...this.config.adapterId ? { adapter_id: this.config.adapterId } : {},
       ...this.config.password ? { password: this.config.password } : {},
     }
+    const payload = JSON.stringify(body)
+    const rawBytes = Buffer.from(payload, 'utf8')
+    const shouldCompress = (this.config.compressRequest ?? DEFAULT_COMPRESS_REQUEST) && rawBytes.byteLength >= COMPRESS_REQUEST_MIN_BYTES
+    const requestBody = shouldCompress ? new Uint8Array(gzipSync(rawBytes, { level: 1 })) : payload
     const response = await fetch(`${this.root}/batch/completions`, {
       method: 'POST',
       headers: this.headers({
         'content-type': 'application/json',
+        ...shouldCompress ? { 'content-encoding': 'gzip' } : {},
         ...request.sessionId ? { 'x-rwkv-session-id': request.sessionId } : {},
       }),
-      body: JSON.stringify(body),
+      body: requestBody,
       signal,
     })
     if (!response.ok || response.body === null) throw await responseError(response, this.config.password)

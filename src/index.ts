@@ -11,6 +11,7 @@ import { DEFAULT_HARNESS } from './core/agent.ts'
 import {
   DEFAULT_AUTOFOLD_BACKBONE_MAX_TOKENS,
   DEFAULT_AUTOFOLD_KEEP_RECENT_PAIRS,
+  DEFAULT_COMPRESS_REQUEST,
   DEFAULT_RELAY_BUDGET_TOKENS,
   DEFAULT_RELAY_CARD_MAX_TOKENS,
   DEFAULT_WORKLIST_BUDGET_TOKENS,
@@ -59,6 +60,7 @@ export interface Settings {
   currentDate: boolean
   timeZone: string
   loopGuard: boolean
+  compressRequest: boolean
   outputRepairs: boolean
   guards: boolean
   duplicateGateMode: 'epoch' | 'bounded' | 'adjacent' | 'off'
@@ -141,6 +143,8 @@ export const Config = z.object({
   timeZone: z.string().default('')
     .description('IANA time zone for the date line (e.g. Asia/Shanghai). Empty: this machine\'s zone.').volatile(),
   loopGuard: z.boolean().default(true).description('Client-side repetition cut-off.').volatile(),
+  compressRequest: z.boolean().default(DEFAULT_COMPRESS_REQUEST)
+    .description('Compress rwkv_lightning /v1/batch/completions JSON bodies >= 4 KB with gzip (level 1); requires a gateway or backend supporting gzip request decompression.').volatile(),
   outputRepairs: z.boolean().default(DEFAULT_HARNESS.outputRepairs)
     .description('Fix near-miss output: parser repairs, tool name / argument aliases, scalar coercion, DSH value repairs, path repair. Off: exact protocol form only, arguments reach DSH as written.').volatile(),
   guards: z.boolean().default(DEFAULT_HARNESS.guards)
@@ -229,6 +233,7 @@ function settingsOf(config: Config, ctx: Context): AdapterSettings {
     currentDate: config.currentDate.get(),
     ...config.timeZone.get() ? { timeZone: config.timeZone.get() } : {},
     loopGuard: config.loopGuard.get(),
+    compressRequest: config.compressRequest.get(),
     ...resolveHistoryModeConfig({
       historyMode: config.historyMode.get(),
       relayBudgetTokens: config.relayBudgetTokens.get(),
