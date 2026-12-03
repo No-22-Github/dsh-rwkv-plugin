@@ -404,3 +404,69 @@ test('Module 2 Safety Valve: git-free 14,500 Stage Archive triggers when huge wr
   // Archived write files are tracked in foldedUnread so editing them requires reading first!
   assert.ok(folded.foldedUnread.includes('/app/src/svc1.ts'))
 })
+
+test('web_fetch readable spill naming + fold & Stage Archive inline saved-output path preservation', async () => {
+  const { applyResultBudget, webFetchSuggestedName } = await import('../src/result-budget.ts')
+  const { formatStageArchiveNote, maskResultInPlace } = await import('../src/core/fold-pairs.ts')
+
+  assert.equal(webFetchSuggestedName('https://peps.python.org/pep-0634/'), 'pep-0634.txt')
+  assert.equal(webFetchSuggestedName('https://git-scm.com/docs/git-rebase.adoc'), 'git-rebase.adoc.txt')
+  assert.equal(webFetchSuggestedName('https://example.com/docs/index'), 'docs-index.txt')
+  assert.equal(webFetchSuggestedName(undefined), 'web_fetch.txt')
+
+  // Short web_fetch is always spilled with readable slug; short bash is left untouched.
+  const saved: Array<{ suggestedName: string; content: string }> = []
+  let hook: ((exec: any, result: any, next: () => Promise<any>) => Promise<any>) | undefined
+  applyResultBudget({
+    on: (_ev: string, fn: typeof hook) => { hook = fn },
+    emit: () => {},
+    get: (name: string) => name === 'spillStore' ? {
+      saveText: async (req: { suggestedName: string; content: string }) => {
+        saved.push({ suggestedName: req.suggestedName, content: req.content })
+        return { locator: `/tmp/dsh-spill/${req.suggestedName}`, retrievalHint: 'Use read or grep.' }
+      },
+    } : undefined,
+  }, { providers: () => ['rwkv'], budget: 3000 })
+
+  const agent = { session: { header: { id: 'sess-web-1' } }, options: { provider: 'rwkv' } }
+  const wfRes = await hook!(
+    { name: 'web_fetch', callId: 'c1', arguments: { url: 'https://peps.python.org/pep-0634/' }, agent },
+    { content: [{ type: 'text', text: '# PEP 634\nStructural Pattern Matching' }] },
+    async () => ({ kind: 'accept', content: [{ type: 'text', text: '# PEP 634\nStructural Pattern Matching' }] }),
+  )
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0]!.suggestedName, 'pep-0634.txt')
+  const wfText = wfRes.content[0].text as string
+  assert.ok(wfText.includes('Full formatted result stored at: /tmp/dsh-spill/pep-0634.txt.'))
+
+  const bashRes = await hook!(
+    { name: 'bash', callId: 'c2', arguments: { command: 'echo ok' }, agent },
+    { content: [{ type: 'text', text: 'ok\n' }] },
+    async () => ({ kind: 'accept', content: [{ type: 'text', text: 'ok\n' }] }),
+  )
+  assert.equal(saved.length, 1, 'short bash must NOT be spilled or numbered')
+  assert.equal(bashRes.content[0].text, 'ok\n')
+
+  // maskResultInPlace and formatStageArchiveNote both preserve the saved path.
+  const call: Extract<HistoryItem, { kind: 'call' }> = {
+    kind: 'call',
+    id: 'c1',
+    name: 'web_fetch',
+    args: { url: 'https://peps.python.org/pep-0634/' },
+  }
+  const result: Extract<HistoryItem, { kind: 'result' }> = {
+    kind: 'result',
+    id: 'c1',
+    name: 'web_fetch',
+    ok: true,
+    text: wfText,
+  }
+  const masked = maskResultInPlace(call, result, 1200)
+  assert.ok(masked.text.includes('full output saved at: /tmp/dsh-spill/pep-0634.txt]'))
+  const archiveNote = formatStageArchiveNote(
+    [{ callIndex: 0, resultIndex: 1, name: 'web_fetch', ok: true, notedUpdate: false }],
+    [call, result],
+    '/app',
+  )
+  assert.ok(archiveNote.includes('saved outputs: https://peps.python.org/pep-0634/ -> /tmp/dsh-spill/pep-0634.txt'))
+})

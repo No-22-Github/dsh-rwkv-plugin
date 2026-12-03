@@ -159,8 +159,30 @@ export function capReadResult(
 
 // --- DSH wiring (structural types; see @deepseek-ai/dsh-tools, dsh-spill) ---
 
+/** Readable filename slug from a web_fetch URL (e.g. "https://peps.python.org/pep-0634/" -> "pep-0634.txt"). */
+export function webFetchSuggestedName(url: string | undefined): string {
+  if (typeof url !== 'string' || url.trim() === '') return 'web_fetch.txt'
+  try {
+    const parsed = new URL(url.trim())
+    const segs = parsed.pathname.split('/').filter(Boolean)
+    const raw = (segs.length >= 2 && /^(index|readme|blob|raw|docs?)$/i.test(segs.at(-1)!))
+      ? `${segs.at(-2)}-${segs.at(-1)}`
+      : (segs.at(-1) ?? parsed.hostname)
+    const clean = decodeURIComponent(raw)
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48)
+    if (!clean) return 'web_fetch.txt'
+    return clean.endsWith('.txt') ? clean : `${clean}.txt`
+  } catch {
+    return 'web_fetch.txt'
+  }
+}
+
+const EXISTING_SPILL_RE = /(?:Full formatted result stored at:|Full output saved at:)\s*\S+/
+
 interface TextBlock { readonly type: string; readonly text?: string }
-interface ExecLike { readonly name: string; readonly callId: string; readonly parent?: unknown; readonly agent?: AgentLike }
+interface ExecLike { readonly name: string; readonly callId: string; readonly arguments?: unknown; readonly parent?: unknown; readonly agent?: AgentLike }
 interface Decision { readonly kind: string; readonly content?: readonly TextBlock[]; readonly [key: string]: unknown }
 interface SpillStoreLike {
   saveText(request: {
@@ -169,6 +191,15 @@ interface SpillStoreLike {
     suggestedName: string
     content: string
   }): Promise<{ locator: string; retrievalHint: string }>
+}
+
+function urlOfExec(exec: ExecLike): string | undefined {
+  const args = exec.arguments
+  if (typeof args === 'object' && args !== null) {
+    const u = (args as Record<string, unknown>).url
+    if (typeof u === 'string' && u.trim() !== '') return u.trim()
+  }
+  return undefined
 }
 
 export interface ResultBudgetOptions {
@@ -206,19 +237,30 @@ export function applyResultBudget(ctx: unknown, options: ResultBudgetOptions): v
       if (window !== undefined) context.emit(READ_SHOWN_EVENT, exec, window)
       return finalText === text ? decision : { ...decision, kind: 'accept', content: [{ type: 'text', text: finalText }] }
     }
-    if (countTokens(wrap(text)) <= budget) return decision
+    const isWebFetch = exec.name === 'web_fetch' || exec.name === 'webfetch'
+    const overBudget = countTokens(wrap(text)) > budget
+    if (!overBudget && (!isWebFetch || text.trim() === '' || EXISTING_SPILL_RE.test(text))) {
+      return decision
+    }
     const store = context.get('spillStore') as SpillStoreLike | undefined
     const owner = sessionIdOfExec(exec)
     if (store === undefined || owner === undefined) {
       options.log?.(`result budget: no spill store or session for ${exec.name}; keeping the inline content`)
       return decision
     }
+    const suggestedName = isWebFetch ? webFetchSuggestedName(urlOfExec(exec)) : `${exec.name}.txt`
     const ref = await store.saveText({
       owner: { sessionId: owner },
       source: { kind: 'tool', toolName: exec.name, callId: exec.callId, label: 'result' },
-      suggestedName: `${exec.name}.txt`,
+      suggestedName,
       content: text,
     })
+    if (!overBudget) {
+      const withFooter = `${text}\n\n(Full formatted result stored at: ${ref.locator}.)`
+      if (countTokens(wrap(withFooter)) <= budget) {
+        return { ...decision, kind: 'accept', content: [{ type: 'text', text: withFooter }] }
+      }
+    }
     const bounded = spillText(text, budget, bytes => spillNotice(bytes, ref.locator, ref.retrievalHint), wrap)
     return { ...decision, kind: 'accept', content: [{ type: 'text', text: bounded }] }
   })

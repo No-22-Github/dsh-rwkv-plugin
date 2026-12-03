@@ -234,6 +234,48 @@ export function collectModifiedFiles(
   return out
 }
 
+const SPILL_LOCATOR_PATTERNS: readonly RegExp[] = [
+  /Full formatted result stored at:\s*([^\s)\]]+)/,
+  /Full output saved at:\s*([^\s)\]]+)/,
+  /Saved at:\s*([^\s)\]]+)/,
+]
+
+/** Extract the saved spill file path from a tool result, if any. */
+export function extractSpillLocator(text: string): string | undefined {
+  for (const re of SPILL_LOCATOR_PATTERNS) {
+    const match = re.exec(text)
+    if (match?.[1] !== undefined && match[1].trim() !== '') {
+      return match[1].trim().replace(/[.,;:]+$/, '')
+    }
+  }
+  return undefined
+}
+
+/** Collect unique saved-output paths (e.g. spilled web_fetch pages) from archived pairs. */
+export function collectSavedOutputs(
+  pairs: readonly CallPair[],
+  history: readonly HistoryItem[],
+  maxEntries = 12,
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const pair of pairs) {
+    const call = history[pair.callIndex]
+    const result = history[pair.resultIndex]
+    if (call?.kind !== 'call' || result?.kind !== 'result') continue
+    const savedAt = extractSpillLocator(result.text)
+    if (savedAt === undefined || seen.has(savedAt)) continue
+    seen.add(savedAt)
+    const rawTarget = call.args.url ?? call.args.file_path ?? call.args.path
+    const label = typeof rawTarget === 'string' && rawTarget.trim() !== ''
+      ? rawTarget.trim().replace(/\s+/g, ' ').slice(0, 72)
+      : ''
+    out.push(label !== '' ? `${label} -> ${savedAt}` : savedAt)
+    if (out.length >= maxEntries) break
+  }
+  return out
+}
+
 export function maskResultInPlace(
   callItem: Extract<HistoryItem, { kind: 'call' }>,
   resultItem: Extract<HistoryItem, { kind: 'result' }>,
@@ -267,12 +309,16 @@ export function maskResultInPlace(
   } else if (!resultItem.ok) {
     exitInfo = ', error'
   }
+  const savedAt = extractSpillLocator(resultItem.text)
   const details = target !== ''
     ? `${target}, ${lineCount} lines, ${tokCount} tokens`
     : `${lineCount} lines, ${tokCount} tokens`
+  const tailHint = savedAt !== undefined
+    ? `; full output saved at: ${savedAt}]`
+    : '; re-read if exact content is needed before edit]'
   return {
     ...resultItem,
-    text: `${FOLDED_OUTPUT_MARKER}${callItem.name} output omitted (${details})${exitInfo}; re-read if exact content is needed before edit]`,
+    text: `${FOLDED_OUTPUT_MARKER}${callItem.name} output omitted (${details})${exitInfo}${tailHint}`,
   }
 }
 
@@ -283,7 +329,9 @@ export function formatStageArchiveNote(
 ): string {
   const files = collectModifiedFiles(pairs, history, cwd)
   const fileSummary = files.length > 0 ? files.join(', ') : 'none'
-  return `[Stage archive — earlier steps in this turn modified: ${fileSummary}; ${pairs.length} steps archived. Re-read any file before editing.]`
+  const savedOutputs = collectSavedOutputs(pairs, history)
+  const savedPart = savedOutputs.length > 0 ? `; saved outputs: ${savedOutputs.join(', ')}` : ''
+  return `[Stage archive — earlier steps in this turn modified: ${fileSummary}${savedPart}; ${pairs.length} steps archived. Re-read any file before editing.]`
 }
 
 /**
