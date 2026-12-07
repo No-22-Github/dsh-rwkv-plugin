@@ -4,6 +4,7 @@
 
 import { countTokens } from '../tokenizer.ts'
 import {
+  extractSpillLocator,
   findLatestUneditedReadPair,
   formatFoldedStepsNote,
   formatStageArchiveNote,
@@ -14,7 +15,7 @@ import {
   WRITE_PIN_TOOLS,
   type CallPair,
 } from './fold-pairs.ts'
-import { sameTargetFile, type HistoryItem } from './policy.ts'
+import type { HistoryItem } from './policy.ts'
 import { isWorklistTool, TODO_PLAN_TOOL } from './todo-state.ts'
 
 const MAX_SECOND_RECENT_PAIR_TOKENS = 2800
@@ -402,18 +403,26 @@ export function buildEpochJumpWindow(
 const EDIT_OBS_TOOLS: ReadonlySet<string> = new Set(['edit', 'edit_file', 'edit_lines'])
 const WRITE_FULL_TOOLS: ReadonlySet<string> = new Set(['write', 'write_file'])
 
-function isFullFileReadCall(item: HistoryItem | undefined): boolean {
-  if (item?.kind !== 'call') return false
-  const { args } = item
-  return args.offset === undefined
-    && args.limit === undefined
-    && args.start_line === undefined
-    && args.end_line === undefined
+function isFullFileReadCall(callItem: HistoryItem | undefined, resultItem: HistoryItem | undefined): boolean {
+  if (callItem?.kind !== 'call') return false
+  const { args } = callItem
+  if (
+    args.offset != null
+    || args.limit != null
+    || args.start_line != null
+    || args.end_line != null
+  ) {
+    return false
+  }
+  if (resultItem?.kind === 'result') {
+    if (extractSpillLocator(resultItem.text) !== undefined) return false
+    if (/Showing lines \d+-\d+ of \d+/i.test(resultItem.text)) return false
+  }
+  return true
 }
 
 function samePairTarget(a: string | undefined, b: string | undefined): boolean {
-  if (a === undefined || b === undefined) return false
-  return a === b || sameTargetFile(a, b)
+  return a !== undefined && a === b
 }
 
 export interface InPlaceWindowOptions {
@@ -450,7 +459,9 @@ export function buildInPlaceFoldWindow(
   const maskedByResultIdx = new Map<number, { item: Extract<HistoryItem, { kind: 'result' }>; tok: number }>()
   const pairByResultIdx = new Map<number, CallPair>()
   const pairTargets = pairs.map(pair => pairTargetPath(pair, history, opts.cwd))
-  const pairIsFullRead = pairs.map(pair => pair.ok && READ_PIN_TOOLS.has(pair.name) && isFullFileReadCall(history[pair.callIndex]))
+  const pairIsFullRead = pairs.map(pair =>
+    pair.ok && READ_PIN_TOOLS.has(pair.name) && isFullFileReadCall(history[pair.callIndex], history[pair.resultIndex]),
+  )
   for (const pair of pairs) pairByResultIdx.set(pair.resultIndex, pair)
 
   /**
@@ -504,7 +515,10 @@ export function buildInPlaceFoldWindow(
       for (let laterIdx = pIdx + 1; laterIdx < pairsSub.length; laterIdx++) {
         const later = pairsSub[laterIdx]!
         if (!later.ok || !samePairTarget(target, pairTargets[laterIdx])) continue
-        if (WRITE_FULL_TOOLS.has(later.name) || (laterIdx >= maskLimit && pairIsFullRead[laterIdx])) {
+        if (
+          WRITE_FULL_TOOLS.has(later.name)
+          || (laterIdx >= maskLimit && !maskedCallIndices.has(later.callIndex) && pairIsFullRead[laterIdx])
+        ) {
           return true
         }
       }
@@ -597,7 +611,7 @@ export function buildInPlaceFoldWindow(
             history,
             pair => opts.bareTok[pair.callIndex]! + opts.bareTok[pair.resultIndex]!,
             opts.cwd,
-            pairsSub.slice(maskLimit),
+            pairsSub.slice(maskLimit).filter(p => !maskedCallIndices.has(p.callIndex)),
           )
         : undefined
       let changed = false
@@ -613,7 +627,7 @@ export function buildInPlaceFoldWindow(
       // Pass 2: within the same batch fold (zero extra prefix-cache breaks), sweep any
       // remaining redundant same-file snapshots (superseded edit windows, resolved file
       // errors, or reads duplicated by a kept full read/write) to prevent multi-version
-      // WKV state superposition across the next 9,000 -> 13,500 append-only epoch.
+      // WKV state superposition across the next epochTarget -> budgetTokens append-only epoch.
       for (let pIdx = archivedCount; pIdx < maskLimit; pIdx++) {
         const pair = pairsSub[pIdx]!
         if (pinnedRead !== undefined && pair === pinnedRead) continue
@@ -624,6 +638,16 @@ export function buildInPlaceFoldWindow(
         if (tryMaskPair(pinnedRead, false)) changed = true
       }
       if (changed) cur = assembleInPlace(endAtK, pairsSub)
+    }
+    if (!opts.emptyThink && cur.tokens > opts.hardCap) {
+      for (let idx = turnStart; idx < endAtK; idx++) {
+        if (cur.tokens <= opts.hardCap) break
+        const item = history[idx]!
+        if ((item.kind === 'call' || item.kind === 'assistant') && item.reasoning && !clearedReasoning.has(idx)) {
+          clearedReasoning.add(idx)
+          cur = assembleInPlace(endAtK, pairsSub)
+        }
+      }
     }
     if (cur.tokens > opts.hardCap) {
       // Before destructive Stage Archive deletes tool calls, mask >= exemptResultTokens
@@ -636,16 +660,6 @@ export function buildInPlaceFoldWindow(
         if (tryMaskPair(pairsSub[pIdx]!, false)) recentChanged = true
       }
       if (recentChanged) cur = assembleInPlace(endAtK, pairsSub)
-    }
-    if (!opts.emptyThink && cur.tokens > opts.hardCap) {
-      for (let idx = turnStart; idx < endAtK; idx++) {
-        if (cur.tokens <= opts.hardCap) break
-        const item = history[idx]!
-        if ((item.kind === 'call' || item.kind === 'assistant') && item.reasoning && !clearedReasoning.has(idx)) {
-          clearedReasoning.add(idx)
-          cur = assembleInPlace(endAtK, pairsSub)
-        }
-      }
     }
     while (cur.tokens > opts.hardCap && (pairsSub.length - archivedCount) > 1) {
       const droppedPair = pairsSub[archivedCount]!

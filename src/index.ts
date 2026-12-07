@@ -158,7 +158,7 @@ export const Config = z.object({
   editMode: z.union(['tolerant', 'line-edit', 'literal']).default('tolerant')
     .description('tolerant (default): recall-tolerant `edit` + syntax guard. line-edit: anchored batch `edit_lines` (`start_text` self-healing + atomic `edits[]` + <=200-line read cap). literal: exact `edit`.').volatile(),
   historyMode: z.union(['auto-fold', 'full', 'relay', 'worklist']).default('auto-fold')
-    .description('auto-fold (default): immediate <=2k prior-turn compaction + 13.5k->9k batch in-place observation masking (<250 tok exempt, recent 3 pairs kept, 14.5k stage archive). full: renders the whole conversation. worklist: active `todo_plan` + `todo_update`. relay: model-written handoff cards.').volatile(),
+    .description('auto-fold (default): immediate <=3.5k prior-turn compaction + 22.5k->15k batch in-place observation masking (<250 tok exempt, recent 3 pairs kept, 23.5k stage archive). full: renders the whole conversation. worklist: active `todo_plan` + `todo_update`. relay: model-written handoff cards.').volatile(),
   relayBudgetTokens: z.natural().default(DEFAULT_RELAY_BUDGET_TOKENS)
     .description('relay: exact RWKV token budget for the part of the leg that gets carded; the latest call/result pair is always kept.').volatile(),
   relayCardMaxTokens: z.natural().default(DEFAULT_RELAY_CARD_MAX_TOKENS)
@@ -166,17 +166,17 @@ export const Config = z.object({
   worklistMinFoldTokens: z.natural().default(DEFAULT_WORKLIST_MIN_FOLD_TOKENS)
     .description('worklist: minimum RWKV prompt tokens (low watermark) before a noted `todo_update` folds earlier tool outputs.').volatile(),
   worklistBudgetTokens: z.natural().default(DEFAULT_WORKLIST_BUDGET_TOKENS)
-    .description('auto-fold/worklist: total RWKV prompt token high watermark (13500 default in auto-fold v2).').volatile(),
+    .description('auto-fold/worklist: total RWKV prompt token high watermark (22500 default in auto-fold v2).').volatile(),
   worklistKeepRecentPairs: z.natural().default(DEFAULT_AUTOFOLD_KEEP_RECENT_PAIRS)
     .description('auto-fold/worklist: recent workspace call/result pairs kept unmasked across a fold (3 default in auto-fold v2).').volatile(),
   worklistEpochTargetTokens: z.natural().default(DEFAULT_WORKLIST_EPOCH_TARGET_TOKENS)
-    .description('auto-fold: low-watermark target tokens on batch fold (9000 default in auto-fold v2; 0 disables epoch jump).').volatile(),
+    .description('auto-fold: low-watermark target tokens on batch fold (15000 default in auto-fold v2; 0 disables epoch jump).').volatile(),
   worklistExemptResultTokens: z.natural().default(DEFAULT_WORKLIST_EXEMPT_RESULT_TOKENS)
     .description('auto-fold: tool results shorter than this RWKV token count are exempt from in-place masking (250 default).').volatile(),
   worklistBackboneMaxTokens: z.natural().default(DEFAULT_AUTOFOLD_BACKBONE_MAX_TOKENS)
-    .description('auto-fold/worklist: maximum RWKV tokens kept for completed prior turns (2000 default in auto-fold v2).').volatile(),
+    .description('auto-fold/worklist: maximum RWKV tokens kept for completed prior turns (3500 default in auto-fold v2).').volatile(),
   worklistHardCapTokens: z.natural().default(0)
-    .description('auto-fold/worklist: hard RWKV token safety ceiling (0 = auto: budgetTokens + 1000 = 14500 in auto-fold v2).').volatile(),
+    .description('auto-fold/worklist: hard RWKV token safety ceiling (0 = auto: budgetTokens + 1000 = 23500 in auto-fold v2).').volatile(),
   worklistImmediatePriorFold: z.boolean().default(true)
     .description('auto-fold: immediately compact completed prior turns on turn boundary instead of waiting for minFoldTokens mid-turn.').volatile(),
   worklistInPlaceMask: z.boolean().default(true)

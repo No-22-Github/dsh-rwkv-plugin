@@ -41,24 +41,24 @@ function makeLines(prefix: string, lines: number): string {
   return Array.from({ length: lines }, (_, i) => `${i + 1}: const ${prefix}_${i + 1} = "token_payload_value_${i + 1}";`).join('\n')
 }
 
-test('auto-fold v2 defaults: resolveHistoryModeConfig sets 13500->9000, prior<=2000, keep=3, exempt=250, hardCap=14500, in-place & immediate', () => {
+test('auto-fold v2 defaults: resolveHistoryModeConfig sets 22500->15000, prior<=3500, keep=3, exempt=250, hardCap=23500, in-place & immediate', () => {
   const resolved = resolveHistoryModeConfig({ historyMode: 'auto-fold' })
   assert.deepEqual(resolved.worklist, {
     passive: true,
     systemGuidance: false,
     immediatePriorFold: true,
     inPlaceMask: true,
-    backboneMaxTokens: 2000,
+    backboneMaxTokens: 3500,
     minFoldTokens: 0,
-    budgetTokens: 13500,
-    epochTargetTokens: 9000,
+    budgetTokens: 22500,
+    epochTargetTokens: 15000,
     keepRecentPairs: 3,
     exemptResultTokens: 250,
-    hardCapTokens: 14500,
+    hardCapTokens: 23500,
   })
 })
 
-test('Module 1: immediate prior-turn compaction (<= 2000 tok) preserves Turn 1 runtime-context cwd and emits [Modified files in this turn]', () => {
+test('Module 1: immediate prior-turn compaction (<= 3500 tok) preserves Turn 1 runtime-context cwd and emits [Modified files in this turn]', () => {
   const runtimeNote = 'Current working directory: "/app".\nCurrent DSH file policy: workspace-write.'
   const turn1History: HistoryItem[] = [
     { kind: 'user', text: 'Turn 1: fix handlers and add route.' },
@@ -100,18 +100,20 @@ test('Module 1: immediate prior-turn compaction (<= 2000 tok) preserves Turn 1 r
   // Turn 1 read/written files are marked foldedUnread in Turn 2 until re-read.
   assert.deepEqual([...folded.foldedUnread].sort(), ['/app/src/handlers.py', '/app/src/routes.py'])
 
-  // Over-budget multi-turn (> 2000 backboneMaxTokens): truncates replies / drops oldest non-Turn-1 turns while ALWAYS keeping Turn 1 runtime-context!
+  // Over-budget multi-turn (> 3500 backboneMaxTokens): truncates replies / drops oldest non-Turn-1 turns while ALWAYS keeping Turn 1 runtime-context!
   const longReply = 'Detailed summary sentence with verified test results and module explanations. '.repeat(90)
   const manyTurns: HistoryItem[] = [
     ...turn1History.slice(0, -1),
     { kind: 'assistant', text: longReply },
-    { kind: 'user', text: `Turn 2 big request: ${'requirement detail '.repeat(220)}` },
+    { kind: 'user', text: `Turn 2 big request: ${'requirement detail '.repeat(260)}` },
     { kind: 'assistant', text: longReply },
-    { kind: 'user', text: `Turn 3 big request: ${'requirement detail '.repeat(220)}` },
+    { kind: 'user', text: `Turn 3 big request: ${'requirement detail '.repeat(260)}` },
     { kind: 'assistant', text: longReply },
-    { kind: 'user', text: `Turn 4 big request: ${'requirement detail '.repeat(220)}` },
+    { kind: 'user', text: `Turn 4 big request: ${'requirement detail '.repeat(260)}` },
     { kind: 'assistant', text: longReply },
-    { kind: 'user', text: 'Turn 5 active prompt.' },
+    { kind: 'user', text: `Turn 5 big request: ${'requirement detail '.repeat(260)}` },
+    { kind: 'assistant', text: longReply },
+    { kind: 'user', text: 'Turn 6 active prompt.' },
   ]
   const capped = foldWorklist(manyTurns, {
     systemTokens: 900,
@@ -119,35 +121,35 @@ test('Module 1: immediate prior-turn compaction (<= 2000 tok) preserves Turn 1 r
     cwd: '/app',
     ...v2Cfg,
   })
-  assert.equal(runtimeCwd(capped.items), '/app', 'Turn 1 runtime-context note survives <= 2000 backbone cap!')
-  // Prior items are everything before the last user item ('Turn 5 active prompt.')
-  const turn5Idx = capped.items.findIndex(item => item.kind === 'user' && item.text === 'Turn 5 active prompt.')
-  assert.ok(turn5Idx > 0)
+  assert.equal(runtimeCwd(capped.items), '/app', 'Turn 1 runtime-context note survives <= 3500 backbone cap!')
+  // Prior items are everything before the last user item ('Turn 6 active prompt.')
+  const turn6Idx = capped.items.findIndex(item => item.kind === 'user' && item.text === 'Turn 6 active prompt.')
+  assert.ok(turn6Idx > 0)
   const priorRenderedTok = capped.items
-    .slice(0, turn5Idx)
+    .slice(0, turn6Idx)
     .reduce((sum, item) => sum + countTokens(`${item.kind === 'assistant' ? 'Assistant: <think></think>' : 'User: '}${'text' in item ? item.text : ''}\n\n`), 0)
-  assert.ok(priorRenderedTok <= 2050, `expected prior turns <= ~2000 tokens, got ${priorRenderedTok}`)
+  assert.ok(priorRenderedTok <= 3550, `expected prior turns <= ~3500 tokens, got ${priorRenderedTok}`)
 })
 
-test('Module 2: 13500 -> 9000 batch in-place masking, <250 tok exemption, keepRecentPairs=3 (no 2800 downgrade), and append-only prefix stability', async () => {
+test('Module 2: 22500 -> 15000 batch in-place masking, <250 tok exemption, keepRecentPairs=3 (no 2800 downgrade), and append-only prefix stability', async () => {
   const tools = buildCatalog(offeredTools, { mode: 'mapped', names: 'dsh' })
   const v2Cfg = resolveHistoryModeConfig({ historyMode: 'auto-fold' }).worklist!
   const harnessCfg: HarnessConfig = { ...DEFAULT_HARNESS, worklist: v2Cfg }
 
-  // Construct 9 steps:
-  // p1 (big read ~2700 tok), p2 (short grep < 250 exempt!), p3 (big bash ~2700 tok, exit 1),
-  // p4 (big read ~2700 tok), p4b (medium read ~1400 tok — stays unmasked once <=9000 reached!),
+  // Construct 9 steps that cross 22,500 at p7 and jump down to <= 15,000:
+  // p1 (big read ~4200 tok), p2 (short grep < 250 exempt!), p3 (big bash ~4200 tok, exit 1),
+  // p4 (big read ~4200 tok), p4b (medium read ~2300 tok — stays unmasked once <=15000 reached!),
   // p5 (short edit < 250 exempt!),
-  // p6 (~1550 tok), p7 (~1550 tok), p8 (~1550 tok) -> recent 3 pairs p6,p7,p8 (p7+p8 > 2800 tok!)
-  const bigReadA = makeLines('modA', 140)
+  // p6 (~3500 tok), p7 (~3500 tok), p8 (~3500 tok) -> recent 3 pairs p6,p7,p8 (p7+p8 > 2800 tok!)
+  const bigReadA = makeLines('modA', 220)
   const shortGrep = 'src/modA.ts:12: export function initA()\nsrc/modB.ts:44: initA()' // < 250 tokens
-  const bigBashFail = `${makeLines('pytest_err', 140)}\n[exit code: 1]`
-  const bigReadB = makeLines('modB', 140)
-  const midReadKeep = makeLines('modMid', 65) // >= 250 tok, outside last 3, kept once <= 9000 is hit!
+  const bigBashFail = `${makeLines('pytest_err', 220)}\n[exit code: 1]`
+  const bigReadB = makeLines('modB', 220)
+  const midReadKeep = makeLines('modMid', 120) // >= 250 tok, outside last 3, kept once <= 15000 is hit!
   const shortEdit = 'The file /app/src/modB.ts has been updated successfully.'
-  const recentRead1 = makeLines('recent1', 80) // ~1550 tok
-  const recentRead2 = makeLines('recent2', 80) // ~1550 tok (recent2 + recent3 > 2800 tok!)
-  const recentRead3 = makeLines('recent3', 80) // ~1550 tok
+  const recentRead1 = makeLines('recent1', 180) // ~3500 tok
+  const recentRead2 = makeLines('recent2', 180) // ~3500 tok (recent2 + recent3 > 2800 tok!)
+  const recentRead3 = makeLines('recent3', 180) // ~3500 tok
 
   assert.ok(countTokens(shortGrep) < 250)
   assert.ok(countTokens(shortEdit) < 250)
@@ -177,13 +179,13 @@ test('Module 2: 13500 -> 9000 batch in-place masking, <250 tok exemption, keepRe
     { kind: 'result', id: 'p8', name: 'read', ok: true, text: recentRead3 },
   ]
 
-  // At p7 (baseHistory without p8), raw tokens first cross 13,500 -> triggers batch in-place fold down to <= 9,000!
+  // At p7 (baseHistory without p8), raw tokens first cross 22,500 -> triggers batch in-place fold down to <= 15,000!
   const jumpHistory = baseHistory.slice(0, -2)
   const genJump = new ScriptedGenerator(['>Read recent3.</think><tool_call>{"name":"read","arguments":{"file_path":"src/recent3.ts"}}'])
   await decideStep({ history: jumpHistory, tools, config: harnessCfg, cwd: '/app', generator: genJump })
   const promptJump = genJump.prompts[0]!
   const promptJumpTokens = countTokens(promptJump)
-  assert.ok(promptJumpTokens <= 9020, `expected batch jump down to <= ~9000 tokens, got ${promptJumpTokens}`)
+  assert.ok(promptJumpTokens <= 15020, `expected batch jump down to <= ~15000 tokens, got ${promptJumpTokens}`)
 
   // No top ledger injected!
   assert.ok(!promptJump.includes('[Earlier workspace steps'), 'in-place mode does NOT emit top ledger')
@@ -192,8 +194,8 @@ test('Module 2: 13500 -> 9000 batch in-place masking, <250 tok exemption, keepRe
   assert.ok(promptJump.includes('"old_string":"OLD_CODE_KEEP","new_string":"NEW_CODE_KEEP"'), 'p5 edit arguments untouched in place')
   // Old >=250-tok results masked in place with FOLDED_OUTPUT_MARKER + metadata!
   assert.ok(!promptJump.includes('modA_1 ='), 'p1 large read body omitted')
-  assert.match(promptJump, /\[Old read output omitted \(src\/modA\.ts, 140 lines, \d+ tokens\); re-read if exact content is needed before edit\]/)
-  assert.match(promptJump, /\[Old bash output omitted \(pytest -q, 141 lines, \d+ tokens\), exit 1; re-read if exact content is needed before edit\]/)
+  assert.match(promptJump, /\[Old read output omitted \(src\/modA\.ts, 220 lines, \d+ tokens\); re-read if exact content is needed before edit\]/)
+  assert.match(promptJump, /\[Old bash output omitted \(pytest -q, 221 lines, \d+ tokens\), exit 1; re-read if exact content is needed before edit\]/)
   // < 250-tok results (p2 grep, p5 edit) stay 100% unmasked!
   assert.ok(promptJump.includes(JSON.stringify(shortGrep)), '<250 tok grep output is exempt from masking')
   assert.ok(promptJump.includes(shortEdit), '<250 tok edit output is exempt from masking')
@@ -201,27 +203,27 @@ test('Module 2: 13500 -> 9000 batch in-place masking, <250 tok exemption, keepRe
   assert.ok(promptJump.includes('recent1_1 ='), 'recent1 kept unmasked at jump')
   assert.ok(promptJump.includes('recent2_1 ='), 'recent2 kept unmasked at jump')
 
-  // Next step (p8) and step after (p9) stay between 9,000 and 13,500: prefixes MUST be 100% byte-for-byte append-only!
+  // Next step (p8) and step after (p9) stay between 15,000 and 22,500: prefixes MUST be 100% byte-for-byte append-only!
   const gen8 = new ScriptedGenerator(['>Check next.</think><tool_call>{"name":"read","arguments":{"file_path":"src/step9.ts"}}'])
   await decideStep({ history: baseHistory, tools, config: harnessCfg, cwd: '/app', generator: gen8 })
   const prompt8 = gen8.prompts[0]!
   const prefixJump = promptJump.slice(0, promptJump.length - 'Assistant: <think'.length)
-  assert.ok(prompt8.startsWith(prefixJump), 'first step after jump (9k -> ~10.1k) is 100% byte-for-byte append-only!')
+  assert.ok(prompt8.startsWith(prefixJump), 'first step after jump (15k -> ~18.5k) is 100% byte-for-byte append-only!')
   // Recent 3 pairs in baseHistory (p6, p7, p8 > 2800 tok combined) are all unmasked!
   assert.ok(prompt8.includes('recent1_1 =') && prompt8.includes('recent2_1 =') && prompt8.includes('recent3_1 ='), 'all 3 recent pairs kept unmasked (no 2800 downgrade!)')
 
-  // Next step (Step 9) adds ~1200 tokens (stays between 9,000 and 13,500): prompt prefix MUST be 100% byte-for-byte append-only!
+  // Next step (Step 9) adds ~2300 tokens (stays between 15,000 and 22,500): prompt prefix MUST be 100% byte-for-byte append-only!
   const step9History: HistoryItem[] = [
     ...baseHistory,
     { kind: 'call', id: 'p9', name: 'read', args: { file_path: 'src/step9.ts' } },
-    { kind: 'result', id: 'p9', name: 'read', ok: true, text: makeLines('step9', 90) },
+    { kind: 'result', id: 'p9', name: 'read', ok: true, text: makeLines('step9', 120) },
   ]
   const gen9 = new ScriptedGenerator(['>Done.</think>All verified.'])
   await decideStep({ history: step9History, tools, config: harnessCfg, cwd: '/app', generator: gen9 })
   const prompt9 = gen9.prompts[0]!
   const prefix8 = prompt8.slice(0, prompt8.length - 'Assistant: <think'.length)
-  assert.ok(countTokens(prompt9) <= 13500)
-  assert.ok(prompt9.startsWith(prefix8), 'steps between 9,000 and 13,500 are 100% byte-for-byte append-only!')
+  assert.ok(countTokens(prompt9) <= 22500)
+  assert.ok(prompt9.startsWith(prefix8), 'steps between 15,000 and 22,500 are 100% byte-for-byte append-only!')
 })
 
 test('Per-result postToolReminder token accounting matches rendered RWKV prompt within 25 tokens across 18 in-place pairs', () => {
@@ -361,18 +363,18 @@ test('Safety Couplings 1 & 2: in-place masked read blocks blind edit via foldedU
   assert.ok(!afterRereadFold.foldedUnread.includes('/ws/src/a.py'), 're-reading src/a.py clears it from foldedUnread')
 })
 
-test('Module 2 Safety Valve: git-free 14,500 Stage Archive triggers when huge write calls exceed hardCap after masking all >=250 results', () => {
+test('Module 2 Safety Valve: git-free 23,500 Stage Archive triggers when huge write calls exceed hardCap after masking all >=250 results', () => {
   const v2Cfg = resolveHistoryModeConfig({ historyMode: 'auto-fold' }).worklist!
-  // Create 5 huge `write` calls whose `result` is tiny (<250 tok: "created") while `call.args.content` is ~3,400 RWKV tokens each!
-  // Total unarchived tokens ~ 900 + 5 * 3450 = ~18,150 > 14,500 hardCap!
+  // Create 8 huge `write` calls whose `result` is tiny (<250 tok: "created") while `call.args.content` is ~3,400 RWKV tokens each!
+  // Total unarchived tokens ~ 900 + 8 * 3450 = ~28,500 > 23,500 hardCap!
   const bigWriteBody = makeLines('generated_module', 260) // ~3,350 RWKV tokens inside Assistant call args!
   assert.ok(countTokens(bigWriteBody) > 3000)
 
   const history: HistoryItem[] = [
-    { kind: 'user', text: 'Generate all 5 service modules.' },
+    { kind: 'user', text: 'Generate all 8 service modules.' },
     { kind: 'note', text: 'Current working directory: "/app".' },
   ]
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= 8; i++) {
     history.push({ kind: 'call', id: `w${i}`, name: 'write', args: { file_path: `/app/src/svc${i}.ts`, content: bigWriteBody } })
     history.push({ kind: 'result', id: `w${i}`, name: 'write', ok: true, text: `The file /app/src/svc${i}.ts has been created.` })
   }
@@ -385,7 +387,7 @@ test('Module 2 Safety Valve: git-free 14,500 Stage Archive triggers when huge wr
     ...v2Cfg,
   })
 
-  assert.ok(folded.promptTokens <= 14500, `expected Stage Archive to bring tokens <= 14500, got ${folded.promptTokens}`)
+  assert.ok(folded.promptTokens <= 23500, `expected Stage Archive to bring tokens <= 23500, got ${folded.promptTokens}`)
   assert.equal(runtimeCwd(folded.items), '/app', 'Turn 1 runtime-context cwd survives Stage Archive')
   const archiveNote = folded.items.find(
     (item): item is Extract<HistoryItem, { kind: 'note' }> => item.kind === 'note' && item.text.startsWith('[Stage archive'),
@@ -650,4 +652,79 @@ test('auto-fold v2 pinUneditedRead and hardCap pre-archive in-place masking pres
   assert.equal(hardFold.items.filter(item => item.kind === 'call').length, 3, 'all 3 causal tool calls remain in place')
   const latestRes = hardFold.items.find((item): item is Extract<HistoryItem, { kind: 'result' }> => item.kind === 'result' && item.id === 'h3')
   assert.ok(latestRes && !latestRes.text.startsWith(FOLDED_OUTPUT_MARKER), 'very latest pair stays verbatim')
+})
+
+test('auto-fold v2 P1 regressions: already-masked recent read does not trigger Pass 2 sweep, and suffix-only path match never collides without cwd', () => {
+  // 1) At k=2, hardCap pre-archive masks the huge full read `r_big` of a.py inside keepRecentPairs=3.
+  //    At k=3, Pass 2 must NOT treat the already-masked `r_big` as a live full read and sweep `r_short`!
+  const shortReadA = '1: export const alpha = 1\n2: export const beta = 2\n'
+  assert.ok(countTokens(shortReadA) < 250)
+  const maskedRecentHistory: HistoryItem[] = [
+    { kind: 'user', text: 'Inspect a.py and large logs.' },
+    { kind: 'call', id: 'r_short', name: 'read', args: { file_path: 'src/a.py', offset: 1, limit: 2 } },
+    { kind: 'result', id: 'r_short', name: 'read', ok: true, text: shortReadA },
+    { kind: 'call', id: 'r_big', name: 'read', args: { file_path: 'src/a.py' } },
+    { kind: 'result', id: 'r_big', name: 'read', ok: true, text: makeLines('big_a', 150) }, // ~2900 tok -> masked by hardCap at k=2!
+    { kind: 'call', id: 'b_big1', name: 'bash', args: { command: 'pytest -v' } },
+    { kind: 'result', id: 'b_big1', name: 'bash', ok: true, text: makeLines('log_big1', 150) }, // ~2900 tok
+    { kind: 'call', id: 'b_big2', name: 'bash', args: { command: 'pytest -k last' } },
+    { kind: 'result', id: 'b_big2', name: 'bash', ok: true, text: makeLines('log_big2', 150) }, // ~2900 tok -> crosses budget at k=3
+  ]
+  const maskedRecentFold = foldWorklist(maskedRecentHistory, {
+    systemTokens: 900,
+    historyEmptyThink: true,
+    cwd: '/app',
+    passive: true,
+    immediatePriorFold: true,
+    inPlaceMask: true,
+    budgetTokens: 5200,
+    epochTargetTokens: 4000,
+    hardCapTokens: 5800,
+    keepRecentPairs: 3,
+    exemptResultTokens: 250,
+  })
+  const byId1 = new Map(
+    maskedRecentFold.items
+      .filter((item): item is Extract<HistoryItem, { kind: 'result' }> => item.kind === 'result')
+      .map(item => [item.id, item.text]),
+  )
+  assert.equal(byId1.get('r_big')?.startsWith(FOLDED_OUTPUT_MARKER), true, 'r_big was masked by hardCap pre-archive')
+  assert.equal(byId1.get('r_short')?.startsWith(FOLDED_OUTPUT_MARKER), false, 'sole remaining visible read of a.py stays unmasked')
+  assert.ok(byId1.get('r_short')?.includes('export const alpha = 1'), 'r_short verbatim content survives Pass 2')
+
+  // 2) Without cwd, `write("tests/a.py")` must NOT collide via suffix matching with `read("a.py")`!
+  const noCwdHistory: HistoryItem[] = [
+    { kind: 'user', text: 'Read a.py and write tests/a.py.' },
+    { kind: 'call', id: 'b_big', name: 'bash', args: { command: 'pytest -v' } },
+    { kind: 'result', id: 'b_big', name: 'bash', ok: true, text: makeLines('early_big', 110) },
+    { kind: 'call', id: 'r_root_a', name: 'read', args: { file_path: 'a.py' } },
+    { kind: 'result', id: 'r_root_a', name: 'read', ok: true, text: shortReadA },
+    { kind: 'call', id: 'w_tests_a', name: 'write', args: { file_path: 'tests/a.py', content: 'assert True\n' } },
+    { kind: 'result', id: 'w_tests_a', name: 'write', ok: true, text: 'created tests/a.py' },
+    { kind: 'call', id: 'b_r1', name: 'bash', args: { command: 'echo 1' } },
+    { kind: 'result', id: 'b_r1', name: 'bash', ok: true, text: makeLines('r1', 35) },
+    { kind: 'call', id: 'b_r2', name: 'bash', args: { command: 'echo 2' } },
+    { kind: 'result', id: 'b_r2', name: 'bash', ok: true, text: makeLines('r2', 35) },
+    { kind: 'call', id: 'b_r3', name: 'bash', args: { command: 'echo 3' } },
+    { kind: 'result', id: 'b_r3', name: 'bash', ok: true, text: makeLines('r3', 35) },
+  ]
+  const noCwdFold = foldWorklist(noCwdHistory, {
+    systemTokens: 900,
+    historyEmptyThink: true,
+    passive: true,
+    immediatePriorFold: true,
+    inPlaceMask: true,
+    budgetTokens: 4200,
+    epochTargetTokens: 3200,
+    hardCapTokens: 6000,
+    keepRecentPairs: 3,
+    exemptResultTokens: 250,
+  })
+  const byId2 = new Map(
+    noCwdFold.items
+      .filter((item): item is Extract<HistoryItem, { kind: 'result' }> => item.kind === 'result')
+      .map(item => [item.id, item.text]),
+  )
+  assert.equal(byId2.get('r_root_a')?.startsWith(FOLDED_OUTPUT_MARKER), false, 'read("a.py") is NOT swept by write("tests/a.py")')
+  assert.deepEqual(noCwdFold.foldedUnread, [], 'no false foldedUnread on a.py')
 })

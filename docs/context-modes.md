@@ -1,7 +1,7 @@
 # 上下文管理、结果截断与防盲改
 
 > **TL;DR（分层速读）**
-> - 插件不走 DSH 内置压缩，默认启用 `auto-fold v2`（历史轮立即压缩至 `≤2k`，当前轮 `13.5k → 9k` 原地遮蔽、`14.5k` 阶段归档），另可选 `worklist` / `relay` / `full`。
+> - 插件不走 DSH 内置压缩，默认启用 `auto-fold v2`（历史轮立即压缩至 `≤3.5k`，当前轮 `22.5k → 15k` 原地遮蔽、`23.5k` 阶段归档），另可选 `worklist` / `relay` / `full`。
 > - 所有工具结果在落盘/进历史前用 vendored `rwkv-tokenizer` WASM 精确截断至 `3000` token，并附溢出文件路径。
 > - 一旦旧 `read`/`write` 被折叠出窗口，`folded-read-guard` 会拦截未重读的直接修改，防止模型凭记忆盲改。
 
@@ -13,7 +13,7 @@
 
 | 模式 | 核心策略 | 适用场景 |
 |---|---|---|
-| **`auto-fold`**（v2，默认） | 历史轮立即压缩至 `≤2000` tok；当前轮触发 `13500` tok 时原地遮蔽旧结果回落到 `9000` tok；触顶 `14500` tok 做无 Git 阶段归档 | 默认通用长程任务，无需额外工单工具 |
+| **`auto-fold`**（v2，默认） | 历史轮立即压缩至 `≤3500` tok；当前轮触发 `22500` tok 时原地遮蔽旧结果回落到 `15000` tok；触顶 `23500` tok 先原地遮蔽较旧近邻结果，必要时做无 Git 阶段归档 | 默认通用长程任务，无需额外工单工具 |
 | **`worklist`** | 主动工单模式，暴露 `todo_plan` / `todo_update` 检查点工具，按任务阶段做 epoch 折叠与提醒 | 显式多阶段复杂任务、工单训练语料 |
 | **`relay`** | 轮级接力卡模式，历史轮摘要为接力卡（`relayBudgetTokens=8000`、`relayCardMaxTokens=768`），由 `src/core/relay.ts` 与 `src/relay-store.ts` 管理 | 极长多轮对话接力 |
 | **`full`** | 完整保留对话历史，不做上下文折叠（仍受 `3000` tok 工具结果截断保护） | 短任务或无折叠对照基线 |
@@ -24,13 +24,13 @@
 
 由 [src/core/worklist.ts](../src/core/worklist.ts)、[src/core/fold-pairs.ts](../src/core/fold-pairs.ts) 与 [src/core/fold-window.ts](../src/core/fold-window.ts) 协同完成（训练管线直接复用同一套实现）：
 
-1. **历史用户轮结束立即压缩（`backboneMaxTokens=2000`）**：
-   - 已完成的上一轮对话在进入新一轮时立即折叠为骨干摘要（`foldCompletedTurnCompact`），保留首轮 `runtime-context`、`cwd`、`note`，并附带 `[Modified files in this turn: ...]` 修改文件清单。
-2. **当前轮原地遮蔽（`13500 → 9000`）**：
-   - 当活动窗口达到 `DEFAULT_WORKLIST_BUDGET_TOKENS = 13500` 时，从较早的 `(call, result)` 对开始原地遮蔽工具结果，直到窗口回落到 `DEFAULT_WORKLIST_EPOCH_TARGET_TOKENS = 9000`。
-   - **免遮与保底规则**：结果 `< 250` token（`DEFAULT_WORKLIST_EXEMPT_RESULT_TOKENS`）免于遮蔽；保底保留最近 `3` 对完整交互（`DEFAULT_AUTOFOLD_KEEP_RECENT_PAIRS = 3`）；另支持将最近一次未修改文件的 `read` 钉选保留（上限 `MAX_PINNED_UNEDITED_READ_TOKENS = 2400`）。
-3. **硬上限安全阀（`hardCapTokens = 14500`）**：
-   - 若原地遮蔽后仍逼近 `DEFAULT_AUTOFOLD_HARD_CAP_TOKENS = 14500`（`hardSlack = 1000`），触发无 Git 阶段归档，确保完整 prompt 始终落在 RWKV 的甜点窗口内。
+1. **历史用户轮结束立即压缩（`backboneMaxTokens=3500`）**：
+   - 已完成的上一轮对话在进入新一轮时立即折叠为骨干摘要（`foldCompletedTurnCompact`），保留首轮 `runtime-context`、`cwd`、`note`，并附带 `[Modified files in this turn: ...]` 修改文件清单与 `[Saved outputs in this turn: ...]` 大输出落盘路径。
+2. **当前轮原地遮蔽（`22500 → 15000`）**：
+   - 当活动窗口达到 `DEFAULT_WORKLIST_BUDGET_TOKENS = 22500` 时，Pass 1 从较早的 `(call, result)` 对开始原地遮蔽工具结果，直到窗口回落到 `DEFAULT_WORKLIST_EPOCH_TARGET_TOKENS = 15000`；同批次 Pass 2 顺手清扫已被后续成功读写覆盖的同文件过时快照与已解决报错。
+   - **免遮与保底规则**：未被覆盖的 `< 250` token 结果（`DEFAULT_WORKLIST_EXEMPT_RESULT_TOKENS`）免于遮蔽；保底保留最近 `3` 对完整交互（`DEFAULT_AUTOFOLD_KEEP_RECENT_PAIRS = 3`）；可选开启 `worklistPinUneditedRead`（默认关）钉选最近一次未修改文件的 `read`（上限 `MAX_PINNED_UNEDITED_READ_TOKENS = 2400`）。
+3. **硬上限安全阀（`hardCapTokens = 23500`）**：
+   - 若原地遮蔽后仍逼近 `DEFAULT_AUTOFOLD_HARD_CAP_TOKENS = 23500`（`hardSlack = 1000`），先尝试原地遮蔽近邻保护区中较早的 `>= 250` tok 结果（始终完整保留最新 1 对），仍超限再触发无 Git 阶段归档，确保完整 prompt 始终落在 RWKV 的甜点窗口内。
 4. **`worklist` 主动工单扩展**：
    - 开启 `worklist` 时追加 `todo_plan` / `todo_update`（[src/core/todo-state.ts](../src/core/todo-state.ts)），在 `8000`～`12000` token 区间按冷却步数发送 `init` / `checkpoint` 提醒，引导模型主动沉淀已验证路径与结论并触发 epoch 跳转折叠。
 

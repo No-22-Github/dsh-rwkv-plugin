@@ -35,8 +35,8 @@ export const DEVELOPER_DEFAULTS: DeveloperSettings = {
   editMode: 'tolerant',
   historyMode: 'auto-fold',
   worklistMinFoldTokens: 8000,
-  worklistBudgetTokens: 13500,
-  worklistEpochTargetTokens: 9000,
+  worklistBudgetTokens: 22500,
+  worklistEpochTargetTokens: 15000,
   worklistKeepRecentPairs: 3,
 }
 
@@ -348,7 +348,7 @@ export function DeveloperCard(props: {
                 <label className="rwkv-field">
                   <span className="rwkv-label">回落水位 (token)</span>
                   <NumberField
-                    value={settings.worklistEpochTargetTokens} min={0} disabled={off} placeholder="9000"
+                    value={settings.worklistEpochTargetTokens} min={0} disabled={off} placeholder="15000"
                     onSave={value => { void set('worklistEpochTargetTokens', value) }}
                   />
                   <p className="rwkv-hint">批量原地遮蔽后的目标水位</p>
@@ -366,7 +366,7 @@ export function DeveloperCard(props: {
               <label className="rwkv-field">
                 <span className="rwkv-label">单轮上限 (token)</span>
                 <NumberField
-                  value={settings.worklistBudgetTokens} disabled={off} placeholder="13500"
+                  value={settings.worklistBudgetTokens} disabled={off} placeholder="22500"
                   onSave={value => { void set('worklistBudgetTokens', value) }}
                 />
                 <p className="rwkv-hint">{historyMode === 'auto-fold' ? '超此值触发批量原地遮蔽' : '超此值追加预算提醒'}</p>

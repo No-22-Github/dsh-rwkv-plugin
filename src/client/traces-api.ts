@@ -48,9 +48,9 @@ export function formatTokens(tokens: number): string {
 export type CtxTier = 'green' | 'blue' | 'yellow' | 'red'
 
 export function ctxTier(tokens: number): CtxTier {
-  if (tokens <= 8000) return 'green'
-  if (tokens <= 12000) return 'blue'
-  if (tokens <= 16000) return 'yellow'
+  if (tokens <= 12000) return 'green'
+  if (tokens <= 18000) return 'blue'
+  if (tokens <= 22500) return 'yellow'
   return 'red'
 }
 

@@ -101,11 +101,11 @@ export {
 export interface WorklistOptions {
   /** Minimum RWKV prompt tokens required before folding kicks in (legacy/active worklist). */
   readonly minFoldTokens?: number
-  /** Total RWKV token high watermark (default: 13500 in auto-fold, 12000 in active worklist). */
+  /** Total RWKV token high watermark (default: 22500 in auto-fold, 12000 in active worklist). */
   readonly budgetTokens: number
   /** Hard RWKV token safety ceiling (defaults to `budgetTokens + 1000` in auto-fold v2, `budgetTokens + 3000` in legacy). */
   readonly hardCapTokens?: number
-  /** Maximum RWKV tokens kept for completed earlier user turns (default: 2000 in auto-fold v2, 5000 in worklist). */
+  /** Maximum RWKV tokens kept for completed earlier user turns (default: 3500 in auto-fold v2, 5000 in worklist). */
   readonly backboneMaxTokens?: number
   /** Recent workspace call/result pairs kept verbatim across a fold (default: 3 in auto-fold v2, 2 in worklist). */
   readonly keepRecentPairs?: number
@@ -115,7 +115,7 @@ export interface WorklistOptions {
   readonly systemGuidance?: boolean
   /** Auto-fold (`passive: true`): omit active `todo_*` tools, guidance, and budget nudges. */
   readonly passive?: boolean
-  /** Epoch-jump low watermark target in `auto-fold` (default: 9000 in auto-fold v2). */
+  /** Epoch-jump low watermark target in `auto-fold` (default: 15000 in auto-fold v2). */
   readonly epochTargetTokens?: number
   /** Pin up to one latest unedited `read` pair (<= 2400 tokens) across a fold boundary (default: false). */
   readonly pinUneditedRead?: boolean
