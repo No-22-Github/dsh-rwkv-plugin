@@ -9,10 +9,12 @@ import {
   formatStageArchiveNote,
   historyItemPromptBytes,
   maskResultInPlace,
+  pairTargetPath,
   READ_PIN_TOOLS,
+  WRITE_PIN_TOOLS,
   type CallPair,
 } from './fold-pairs.ts'
-import type { HistoryItem } from './policy.ts'
+import { sameTargetFile, type HistoryItem } from './policy.ts'
 import { isWorklistTool, TODO_PLAN_TOOL } from './todo-state.ts'
 
 const MAX_SECOND_RECENT_PAIR_TOKENS = 2800
@@ -397,6 +399,23 @@ export function buildEpochJumpWindow(
   })
 }
 
+const EDIT_OBS_TOOLS: ReadonlySet<string> = new Set(['edit', 'edit_file', 'edit_lines'])
+const WRITE_FULL_TOOLS: ReadonlySet<string> = new Set(['write', 'write_file'])
+
+function isFullFileReadCall(item: HistoryItem | undefined): boolean {
+  if (item?.kind !== 'call') return false
+  const { args } = item
+  return args.offset === undefined
+    && args.limit === undefined
+    && args.start_line === undefined
+    && args.end_line === undefined
+}
+
+function samePairTarget(a: string | undefined, b: string | undefined): boolean {
+  if (a === undefined || b === undefined) return false
+  return a === b || sameTargetFile(a, b)
+}
+
 export interface InPlaceWindowOptions {
   readonly baseOverhead: number
   readonly budgetTokens: number
@@ -405,6 +424,7 @@ export interface InPlaceWindowOptions {
   readonly keepRecentCount: number
   readonly exemptResultTokens: number
   readonly emptyThink: boolean
+  readonly pinUneditedRead?: boolean
   readonly cwd?: string
   readonly fullTok: readonly number[]
   readonly bareTok: readonly number[]
@@ -429,7 +449,68 @@ export function buildInPlaceFoldWindow(
 
   const maskedByResultIdx = new Map<number, { item: Extract<HistoryItem, { kind: 'result' }>; tok: number }>()
   const pairByResultIdx = new Map<number, CallPair>()
+  const pairTargets = pairs.map(pair => pairTargetPath(pair, history, opts.cwd))
+  const pairIsFullRead = pairs.map(pair => pair.ok && READ_PIN_TOOLS.has(pair.name) && isFullFileReadCall(history[pair.callIndex]))
   for (const pair of pairs) pairByResultIdx.set(pair.resultIndex, pair)
+
+  /**
+   * True when `pairsSub[pIdx]` is provably superseded without losing the only
+   * full-file view of its target (so masking it never triggers an unnecessary
+   * `foldedUnreadPaths` re-read):
+   *   1. Failed file call (`!pair.ok`) later resolved by a succeeding read/write on the same file;
+   *   2. Intermediate `edit` / `edit_file` / `edit_lines` output superseded by a later succeeding
+   *      write or full read on the same file;
+   *   3. Earlier `read` / `read_file` completely superseded by a later `write` / `write_file`
+   *      or by an unmasked full `read` kept in `[maskLimit .. pairsSub.length)`.
+   */
+  const isRedundantSameFileSnapshot = (
+    pIdx: number,
+    pairsSub: readonly CallPair[],
+    maskLimit: number,
+  ): boolean => {
+    const pair = pairsSub[pIdx]!
+    const target = pairTargets[pIdx]
+    if (target === undefined) return false
+    if (!pair.ok) {
+      if (!EDIT_OBS_TOOLS.has(pair.name) && !READ_PIN_TOOLS.has(pair.name) && !WRITE_FULL_TOOLS.has(pair.name)) {
+        return false
+      }
+      for (let laterIdx = pIdx + 1; laterIdx < pairsSub.length; laterIdx++) {
+        const later = pairsSub[laterIdx]!
+        if (
+          later.ok
+          && samePairTarget(target, pairTargets[laterIdx])
+          && (WRITE_PIN_TOOLS.has(later.name) || READ_PIN_TOOLS.has(later.name))
+        ) {
+          return true
+        }
+      }
+      return false
+    }
+    if (EDIT_OBS_TOOLS.has(pair.name)) {
+      for (let laterIdx = pIdx + 1; laterIdx < pairsSub.length; laterIdx++) {
+        const later = pairsSub[laterIdx]!
+        if (
+          later.ok
+          && samePairTarget(target, pairTargets[laterIdx])
+          && (WRITE_PIN_TOOLS.has(later.name) || pairIsFullRead[laterIdx])
+        ) {
+          return true
+        }
+      }
+      return false
+    }
+    if (READ_PIN_TOOLS.has(pair.name)) {
+      for (let laterIdx = pIdx + 1; laterIdx < pairsSub.length; laterIdx++) {
+        const later = pairsSub[laterIdx]!
+        if (!later.ok || !samePairTarget(target, pairTargets[laterIdx])) continue
+        if (WRITE_FULL_TOOLS.has(later.name) || (laterIdx >= maskLimit && pairIsFullRead[laterIdx])) {
+          return true
+        }
+      }
+    }
+    return false
+  }
 
   const getMasked = (pair: CallPair): { item: Extract<HistoryItem, { kind: 'result' }>; tok: number } => {
     let entry = maskedByResultIdx.get(pair.resultIndex)
@@ -497,22 +578,64 @@ export function buildInPlaceFoldWindow(
     const beforeTokens = cur.tokens
     const maskedBefore = maskedCallIndices.size
     const archivedBefore = archivedCount
+    const tryMaskPair = (pair: CallPair, bypassExempt: boolean): boolean => {
+      if (maskedCallIndices.has(pair.callIndex)) return false
+      if (!bypassExempt && opts.rawResultTok[pair.resultIndex]! < opts.exemptResultTokens) return false
+      const maskedTok = getMasked(pair).tok
+      const saved = opts.fullTok[pair.resultIndex]! - maskedTok
+      if (saved <= 0) return false
+      maskedCallIndices.add(pair.callIndex)
+      cur.tokens -= saved
+      return true
+    }
+
     if (cur.tokens > opts.budgetTokens) {
-      const maskLimit = pairsSub.length - keepFloor
+      const maskLimit = Math.max(archivedCount, pairsSub.length - keepFloor)
+      const pinnedRead = opts.pinUneditedRead && keepFloor >= 1 && maskLimit > archivedCount
+        ? findLatestUneditedReadPair(
+            pairsSub.slice(archivedCount, maskLimit),
+            history,
+            pair => opts.bareTok[pair.callIndex]! + opts.bareTok[pair.resultIndex]!,
+            opts.cwd,
+            pairsSub.slice(maskLimit),
+          )
+        : undefined
       let changed = false
+      // Pass 1: chronological oldest-first masking down to `targetLow`, skipping `pinnedRead`
+      // and unsuperseded `< exemptResultTokens` results.
       for (let pIdx = archivedCount; pIdx < maskLimit; pIdx++) {
         if (cur.tokens <= targetLow) break
         const pair = pairsSub[pIdx]!
-        if (maskedCallIndices.has(pair.callIndex)) continue
-        if (opts.rawResultTok[pair.resultIndex]! < opts.exemptResultTokens) continue
-        const maskedTok = getMasked(pair).tok
-        const saved = opts.fullTok[pair.resultIndex]! - maskedTok
-        if (saved <= 0) continue
-        maskedCallIndices.add(pair.callIndex)
-        cur.tokens -= saved
-        changed = true
+        if (pinnedRead !== undefined && pair === pinnedRead) continue
+        const redundant = isRedundantSameFileSnapshot(pIdx, pairsSub, maskLimit)
+        if (tryMaskPair(pair, redundant)) changed = true
+      }
+      // Pass 2: within the same batch fold (zero extra prefix-cache breaks), sweep any
+      // remaining redundant same-file snapshots (superseded edit windows, resolved file
+      // errors, or reads duplicated by a kept full read/write) to prevent multi-version
+      // WKV state superposition across the next 9,000 -> 13,500 append-only epoch.
+      for (let pIdx = archivedCount; pIdx < maskLimit; pIdx++) {
+        const pair = pairsSub[pIdx]!
+        if (pinnedRead !== undefined && pair === pinnedRead) continue
+        if (!isRedundantSameFileSnapshot(pIdx, pairsSub, maskLimit)) continue
+        if (tryMaskPair(pair, true)) changed = true
+      }
+      if (pinnedRead !== undefined && cur.tokens > opts.budgetTokens) {
+        if (tryMaskPair(pinnedRead, false)) changed = true
       }
       if (changed) cur = assembleInPlace(endAtK, pairsSub)
+    }
+    if (cur.tokens > opts.hardCap) {
+      // Before destructive Stage Archive deletes tool calls, mask >= exemptResultTokens
+      // results in older recent pairs while preserving the very latest pair verbatim.
+      const recentStart = Math.max(archivedCount, pairsSub.length - keepFloor)
+      const recentLimit = Math.max(archivedCount, pairsSub.length - 1)
+      let recentChanged = false
+      for (let pIdx = recentStart; pIdx < recentLimit; pIdx++) {
+        if (cur.tokens <= opts.hardCap) break
+        if (tryMaskPair(pairsSub[pIdx]!, false)) recentChanged = true
+      }
+      if (recentChanged) cur = assembleInPlace(endAtK, pairsSub)
     }
     if (!opts.emptyThink && cur.tokens > opts.hardCap) {
       for (let idx = turnStart; idx < endAtK; idx++) {

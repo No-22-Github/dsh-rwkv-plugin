@@ -447,6 +447,7 @@ export function foldWorklist(history: readonly HistoryItem[], input: FoldWorklis
       keepRecentCount,
       exemptResultTokens,
       emptyThink,
+      pinUneditedRead: input.pinUneditedRead === true,
       cwd: input.cwd,
       fullTok,
       bareTok,
