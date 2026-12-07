@@ -347,6 +347,7 @@ export function foldCompletedTurnCompact(
 ): HistoryItem[] {
   const pairs = collectPairs(history, from, to)
   const modifiedFiles = collectModifiedFiles(pairs, history, cwd)
+  const savedOutputs = collectSavedOutputs(pairs, history)
   const headItems: HistoryItem[] = []
   const assistantItems: HistoryItem[] = []
   for (let index = from; index < to; index++) {
@@ -360,6 +361,9 @@ export function foldCompletedTurnCompact(
   const out: HistoryItem[] = [...headItems]
   if (modifiedFiles.length > 0) {
     out.push({ kind: 'note', text: `[Modified files in this turn: ${modifiedFiles.join(', ')}]` })
+  }
+  if (savedOutputs.length > 0) {
+    out.push({ kind: 'note', text: `[Saved outputs in this turn: ${savedOutputs.join(', ')}]` })
   }
   out.push(...assistantItems)
   return out
@@ -377,7 +381,7 @@ function canonicalToolTarget(raw: unknown, cwd?: string): string | undefined {
   return normalizePosixPath(trimmed)
 }
 
-function pairTargetPath(pair: CallPair, history: readonly HistoryItem[], cwd?: string): string | undefined {
+export function pairTargetPath(pair: CallPair, history: readonly HistoryItem[], cwd?: string): string | undefined {
   const item = history[pair.callIndex]
   if (item?.kind !== 'call') return undefined
   return canonicalToolTarget(item.args.file_path ?? item.args.path, cwd)

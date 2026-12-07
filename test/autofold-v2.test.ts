@@ -469,4 +469,185 @@ test('web_fetch readable spill naming + fold & Stage Archive inline saved-output
     '/app',
   )
   assert.ok(archiveNote.includes('saved outputs: https://peps.python.org/pep-0634/ -> /tmp/dsh-spill/pep-0634.txt'))
+
+  // Cross-turn Module 1 compaction (`foldCompletedTurnCompact`) also preserves spilled paths into Turn 2+!
+  const crossTurnItems = foldCompletedTurnCompact(
+    [
+      { kind: 'user', text: 'Fetch PEP 634.' },
+      call,
+      result,
+      { kind: 'assistant', text: 'Fetched PEP 634 summary.' },
+    ],
+    0,
+    4,
+    '/app',
+  )
+  assert.ok(
+    crossTurnItems.some(
+      item => item.kind === 'note'
+        && item.text === '[Saved outputs in this turn: https://peps.python.org/pep-0634/ -> /tmp/dsh-spill/pep-0634.txt]',
+    ),
+    'prior-turn compaction preserves spill locator note across turns',
+  )
+})
+
+test('Same-batch WKV superposition hygiene: sweeps superseded reads, resolved file errors, and stale <250-tok edit windows without breaking active reads or prefix stability', async () => {
+  const tools = buildCatalog(offeredTools, { mode: 'mapped', names: 'dsh' })
+
+  const bigEarlyBash = makeLines('early_log', 65) // ~1250 tok -> masked chronologically in Pass 1 -> drops <= targetLow!
+  const soleUneditedConfigRead = makeLines('live_config', 25) // ~480 tok -> stays unmasked (<= targetLow already reached)!
+  const duplicateServerReadOld = makeLines('stale_server_v1', 25) // ~480 tok -> swept in Pass 2 because full re-read `r_srv_new` is in kept tail!
+  const failedEditWindow = [
+    'Your edit in src/server.py was NOT applied: old_string did not match.',
+    ...Array.from({ length: 6 }, (_, i) => `${i + 10}: const failed_ctx_${i + 1} = ${i};`),
+  ].join('\n') // < 250 tok failed-edit window -> swept in Pass 2 once resolved on server.py!
+  const supersededEditWindow = [
+    'Applied 1 edit to src/server.py.',
+    ...Array.from({ length: 6 }, (_, i) => `${i + 1}: const mid_server_v2_${i + 1} = ${i};`),
+  ].join('\n') // < 250 tok post-edit snippet -> swept in Pass 2 once superseded by e_srv2 / r_srv_new!
+  const unsupersededOtherEdit = [
+    'Applied 1 edit to src/other.py.',
+    ...Array.from({ length: 6 }, (_, i) => `${i + 1}: const keep_other_${i + 1} = ${i};`),
+  ].join('\n') // < 250 tok post-edit snippet on other.py -> NOT superseded, stays exempt!
+
+  assert.ok(countTokens(failedEditWindow) < 250)
+  assert.ok(countTokens(supersededEditWindow) < 250)
+  assert.ok(countTokens(unsupersededOtherEdit) < 250)
+
+  const history: HistoryItem[] = [
+    { kind: 'user', text: 'Update server.py and other.py using config.py.' },
+    { kind: 'call', id: 'b_early', name: 'bash', args: { command: 'pytest -q' } },
+    { kind: 'result', id: 'b_early', name: 'bash', ok: true, text: bigEarlyBash },
+    { kind: 'call', id: 'r_cfg', name: 'read', args: { file_path: 'src/config.py' } },
+    { kind: 'result', id: 'r_cfg', name: 'read', ok: true, text: soleUneditedConfigRead },
+    { kind: 'call', id: 'r_srv_old', name: 'read', args: { file_path: 'src/server.py' } },
+    { kind: 'result', id: 'r_srv_old', name: 'read', ok: true, text: duplicateServerReadOld },
+    { kind: 'call', id: 'e_fail', name: 'edit', args: { file_path: 'src/server.py', old_string: 'bad', new_string: 'fix' } },
+    { kind: 'result', id: 'e_fail', name: 'edit', ok: false, text: failedEditWindow },
+    { kind: 'call', id: 'e_srv1', name: 'edit', args: { file_path: 'src/server.py', old_string: 'v1', new_string: 'v2' } },
+    { kind: 'result', id: 'e_srv1', name: 'edit', ok: true, text: supersededEditWindow },
+    { kind: 'call', id: 'e_other', name: 'edit', args: { file_path: 'src/other.py', old_string: 'a', new_string: 'b' } },
+    { kind: 'result', id: 'e_other', name: 'edit', ok: true, text: unsupersededOtherEdit },
+    // Recent 3 pairs kept verbatim by keepRecentPairs=3:
+    { kind: 'call', id: 'e_srv2', name: 'edit', args: { file_path: 'src/server.py', old_string: 'v2', new_string: 'v3' } },
+    { kind: 'result', id: 'e_srv2', name: 'edit', ok: true, text: 'Applied 1 edit to src/server.py.' },
+    { kind: 'call', id: 'r_srv_new', name: 'read', args: { file_path: 'src/server.py' } },
+    { kind: 'result', id: 'r_srv_new', name: 'read', ok: true, text: makeLines('fresh_server_v3', 20) },
+    { kind: 'call', id: 'b_ok', name: 'bash', args: { command: 'pytest -q tests/test_server.py' } },
+    { kind: 'result', id: 'b_ok', name: 'bash', ok: true, text: makeLines('test_ok', 18) },
+  ]
+
+  // Measure exact unfolded prompt token count so Pass 1 needs ONLY `b_early` to drop <= epochTargetTokens.
+  const genMeasure = new ScriptedGenerator(['>Done.</think>ok'])
+  await decideStep({ history, tools, config: DEFAULT_HARNESS, cwd: '/ws', generator: genMeasure })
+  const rawPromptTokens = countTokens(genMeasure.prompts[0]!)
+  const v2Cfg = {
+    ...resolveHistoryModeConfig({ historyMode: 'auto-fold' }).worklist!,
+    budgetTokens: rawPromptTokens - 100,
+    epochTargetTokens: rawPromptTokens - 900,
+    hardCapTokens: rawPromptTokens + 2000,
+  }
+  const config: HarnessConfig = { ...DEFAULT_HARNESS, worklist: v2Cfg }
+
+  const gen1 = new ScriptedGenerator(['>Run final check.</think><tool_call>{"name":"grep","arguments":{"pattern":"v3","path":"src"}}'])
+  const step1 = await decideStep({ history, tools, config, cwd: '/ws', generator: gen1 })
+  const prompt1 = gen1.prompts[0]!
+
+  // 1) Sole unedited `src/config.py` read stays unmasked (<= targetLow was reached after masking b_early)!
+  assert.ok(prompt1.includes('live_config_1'), 'sole unedited read of config.py stays verbatim')
+  assert.deepEqual(step1.foldedUnread, [], 'neither config.py nor re-read server.py is marked folded-unread')
+
+  // 2) Duplicate old `server.py` read, resolved <250-tok failed edit, and superseded <250-tok edit snippet are ALL swept!
+  assert.ok(!prompt1.includes('stale_server_v1_1'), 'older read of server.py duplicated by kept full re-read is swept')
+  assert.ok(prompt1.includes('fresh_server_v3_1'), 'latest full read of server.py remains verbatim')
+  assert.ok(!prompt1.includes('failed_ctx_1'), 'resolved <250-tok failed-edit window on server.py is swept')
+  assert.ok(!prompt1.includes('mid_server_v2_1'), 'superseded <250-tok post-edit window on server.py is swept')
+
+  // 3) Unsuperseded <250-tok edit snippet on `other.py` stays exempt!
+  assert.ok(prompt1.includes('keep_other_1'), 'unsuperseded <250-tok edit window on other.py stays exempt')
+
+  // 4) Next step under budgetTokens remains 100% byte-for-byte append-only!
+  const nextHistory: HistoryItem[] = [
+    ...history,
+    { kind: 'call', id: 'g_v3', name: 'grep', args: { pattern: 'v3', path: 'src' } },
+    { kind: 'result', id: 'g_v3', name: 'grep', ok: true, text: 'src/server.py:1: v3' },
+  ]
+  const gen2 = new ScriptedGenerator(['>Done.</think>Verified.'])
+  await decideStep({ history: nextHistory, tools, config, cwd: '/ws', generator: gen2 })
+  const prompt2 = gen2.prompts[0]!
+  const prefix1 = prompt1.slice(0, prompt1.length - 'Assistant: <think'.length)
+  assert.ok(prompt2.startsWith(prefix1), 'subsequent step below budgetTokens is 100% byte-for-byte append-only')
+})
+
+test('auto-fold v2 pinUneditedRead and hardCap pre-archive in-place masking preserve causal tool calls', () => {
+  // 1) pinUneditedRead: protects latest unedited read (<= 2400 tok) across Pass 2 when older bash outputs can be masked instead
+  const pinCfg = resolveHistoryModeConfig({
+    historyMode: 'auto-fold',
+    worklistPinUneditedRead: true,
+    worklistBudgetTokens: 4200,
+    worklistEpochTargetTokens: 2500,
+    worklistHardCapTokens: 8000,
+  }).worklist!
+  const pinHistory: HistoryItem[] = [
+    { kind: 'user', text: 'Inspect logs and edit target.ts.' },
+    { kind: 'call', id: 'b_old', name: 'bash', args: { command: 'pytest -v' } },
+    { kind: 'result', id: 'b_old', name: 'bash', ok: true, text: makeLines('old_log', 55) },
+    { kind: 'call', id: 'r_pin', name: 'read', args: { file_path: 'src/target.ts' } },
+    { kind: 'result', id: 'r_pin', name: 'read', ok: true, text: makeLines('pinned_target', 35) }, // <= 2400 tok unedited read
+    { kind: 'call', id: 'b_mid', name: 'bash', args: { command: 'pytest -k mid' } },
+    { kind: 'result', id: 'b_mid', name: 'bash', ok: true, text: makeLines('mid_log', 55) },
+    // Recent 3 pairs:
+    { kind: 'call', id: 'b_r1', name: 'bash', args: { command: 'echo 1' } },
+    { kind: 'result', id: 'b_r1', name: 'bash', ok: true, text: makeLines('rec1', 25) },
+    { kind: 'call', id: 'b_r2', name: 'bash', args: { command: 'echo 2' } },
+    { kind: 'result', id: 'b_r2', name: 'bash', ok: true, text: makeLines('rec2', 25) },
+    { kind: 'call', id: 'b_r3', name: 'bash', args: { command: 'echo 3' } },
+    { kind: 'result', id: 'b_r3', name: 'bash', ok: true, text: makeLines('rec3', 25) },
+  ]
+  const pinFold = foldWorklist(pinHistory, {
+    systemTokens: 900,
+    historyEmptyThink: true,
+    cwd: '/app',
+    ...pinCfg,
+  })
+  const pinResById = new Map(
+    pinFold.items
+      .filter((item): item is Extract<HistoryItem, { kind: 'result' }> => item.kind === 'result')
+      .map(item => [item.id, item.text]),
+  )
+  assert.equal(pinResById.get('b_old')?.startsWith(FOLDED_OUTPUT_MARKER), true)
+  assert.equal(pinResById.get('b_mid')?.startsWith(FOLDED_OUTPUT_MARKER), true)
+  assert.equal(pinResById.get('r_pin')?.startsWith(FOLDED_OUTPUT_MARKER), false, 'pinned latest unedited read stays unmasked')
+  assert.ok(!pinFold.foldedUnread.includes('/app/src/target.ts'))
+
+  // 2) hardCap pre-archive masking: 3 huge read results inside keepRecentPairs=3 exceed hardCap ->
+  //    masks older recent results in-place WITHOUT destructive Stage Archive (`duplicateFrom === 0`)!
+  const hardCapHistory: HistoryItem[] = [
+    { kind: 'user', text: 'Read 3 large modules.' },
+    { kind: 'call', id: 'h1', name: 'read', args: { file_path: 'src/m1.ts' } },
+    { kind: 'result', id: 'h1', name: 'read', ok: true, text: makeLines('mod1', 140) }, // ~2700 tok
+    { kind: 'call', id: 'h2', name: 'read', args: { file_path: 'src/m2.ts' } },
+    { kind: 'result', id: 'h2', name: 'read', ok: true, text: makeLines('mod2', 140) }, // ~2700 tok
+    { kind: 'call', id: 'h3', name: 'read', args: { file_path: 'src/m3.ts' } },
+    { kind: 'result', id: 'h3', name: 'read', ok: true, text: makeLines('mod3', 140) }, // ~2700 tok (latest pair -> kept verbatim!)
+  ]
+  const hardFold = foldWorklist(hardCapHistory, {
+    systemTokens: 900,
+    historyEmptyThink: true,
+    cwd: '/app',
+    passive: true,
+    immediatePriorFold: true,
+    inPlaceMask: true,
+    budgetTokens: 7000,
+    epochTargetTokens: 5000,
+    hardCapTokens: 7500,
+    keepRecentPairs: 3,
+    exemptResultTokens: 250,
+  })
+  assert.ok(hardFold.promptTokens <= 7500, `expected <= 7500 hardCap via in-place masking, got ${hardFold.promptTokens}`)
+  assert.equal(hardFold.duplicateFrom, 0, 'no destructive Stage Archive needed when in-place masking brings window <= hardCap')
+  assert.ok(!hardFold.items.some(item => item.kind === 'note' && item.text.startsWith('[Stage archive')))
+  assert.equal(hardFold.items.filter(item => item.kind === 'call').length, 3, 'all 3 causal tool calls remain in place')
+  const latestRes = hardFold.items.find((item): item is Extract<HistoryItem, { kind: 'result' }> => item.kind === 'result' && item.id === 'h3')
+  assert.ok(latestRes && !latestRes.text.startsWith(FOLDED_OUTPUT_MARKER), 'very latest pair stays verbatim')
 })
