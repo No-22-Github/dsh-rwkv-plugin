@@ -16,6 +16,23 @@ export const NAMESPACE = 'rwkv-llm'
 
 export const inject = ['slots', 'configForms', 'remote', 'remote.settings']
 
+interface DescribeNamespaceRow {
+  readonly ns: string
+  readonly value: unknown
+  readonly revision: number
+}
+
+interface DescribeFaceLike {
+  getSnapshot(): {
+    readonly status?: string
+    readonly view?: {
+      readonly writable: boolean
+      readonly namespaces: readonly DescribeNamespaceRow[]
+    }
+  }
+  subscribe(listener: () => void): () => void
+}
+
 interface ClientServices {
   remote?: {
     settings?: {
@@ -24,6 +41,7 @@ interface ClientServices {
   }
   configForms: {
     get(entryId: string): ConfigFormLike
+    describe?(): DescribeFaceLike
     whileServed(namespaces: readonly string[], register: (served: ReadonlySet<string>) => () => void): () => void
   }
   slots: {
@@ -40,13 +58,62 @@ interface ClientServices {
   }
 }
 
+/**
+ * DSH Desktop (Electron `dsh-app://app/`) enforces a strict CSP without
+ * `unsafe-eval`, which blocks schemastery's `new Function(...)` rehydration of
+ * `z.transform` (`sampling`). When that fails, `ConfigFormController.decode()`
+ * silently returns `undefined` and leaves `status: 'loading'` forever even
+ * though the shared describe mirror already holds the live Host-validated
+ * namespace row. Fall back to the mirror row while keeping writes routed
+ * through `form.set` / `form.unset` (which validate on the Host in Node).
+ */
+function formWithMirrorFallback(form: ConfigFormLike, describe?: DescribeFaceLike): ConfigFormLike {
+  if (describe === undefined) return form
+  let cachedView: unknown
+  let cachedRow: DescribeNamespaceRow | undefined
+  let cachedWritable: boolean | undefined
+  let cachedSnapshot: ReturnType<ConfigFormLike['getSnapshot']> | undefined
+  return {
+    getSnapshot() {
+      const snap = form.getSnapshot()
+      if (snap.status !== 'loading') return snap
+      const view = describe.getSnapshot().view
+      if (view === undefined) return snap
+      const row = view.namespaces.find(candidate => candidate.ns === NAMESPACE)
+      if (row === undefined) return snap
+      if (cachedSnapshot !== undefined && cachedView === view && cachedRow === row && cachedWritable === view.writable) {
+        return cachedSnapshot
+      }
+      cachedView = view
+      cachedRow = row
+      cachedWritable = view.writable
+      cachedSnapshot = {
+        status: 'ready',
+        value: row.value,
+        revision: row.revision,
+        writable: view.writable,
+      }
+      return cachedSnapshot
+    },
+    subscribe(listener: () => void): () => void {
+      const offForm = form.subscribe(listener)
+      const offMirror = describe.subscribe(listener)
+      return () => {
+        offForm()
+        offMirror()
+      }
+    },
+    set: (field, value) => form.set(field, value),
+    unset: field => form.unset(field),
+  }
+}
+
 export function apply(ctx: Context): void {
   const services = ctx as unknown as ClientServices
-  const form = services.configForms.get(NAMESPACE)
   // configForms.set reports only true/false. After a refused write, repeat it
   // through the settings remote to read the Host's reason; a refused write
   // changed nothing, so the repeat is refused the same way.
-  const explain = async (field: string, value: unknown): Promise<string> => {
+  const explainFor = (form: ConfigFormLike) => async (field: string, value: unknown): Promise<string> => {
     const mutate = services.remote?.settings?.mutate
     if (mutate === undefined) return ''
     try {
@@ -57,13 +124,19 @@ export function apply(ctx: Context): void {
     }
   }
   ctx.effect(() => mountStyles(), 'rwkv-llm: settings styles')
-  ctx.effect(() => services.configForms.whileServed([NAMESPACE], () => services.slots.inject('settings.section', () => services.slots.register({
-    name: 'settings.section',
-    id: 'rwkv',
-    order: 15,
-    label: () => 'RWKV Agent',
-    inject: () => ({ form, explain }),
-  }, RwkvSettings))), 'rwkv-llm: settings section')
+  ctx.effect(() => services.configForms.whileServed([NAMESPACE], () => {
+    const rawForm = services.configForms.get(NAMESPACE)
+    const describe = typeof services.configForms.describe === 'function' ? services.configForms.describe() : undefined
+    const form = formWithMirrorFallback(rawForm, describe)
+    const explain = explainFor(form)
+    return services.slots.inject('settings.section', () => services.slots.register({
+      name: 'settings.section',
+      id: 'rwkv',
+      order: 15,
+      label: () => 'RWKV Agent',
+      inject: () => ({ form, explain }),
+    }, RwkvSettings))
+  }), 'rwkv-llm: settings section')
   // The RWKV tab beside Chat / Trajectory: the Host keeps traces in memory
   // whether or not they are written to disk, so it is always there.
   ctx.effect(() => services.configForms.whileServed([NAMESPACE], () => services.slots.inject('conversation.view', () => services.slots.register({
