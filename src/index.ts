@@ -3,6 +3,7 @@
 // (tool-subagent agentOptions); see README.md and cordis.patch.yml.
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { installCompactionGuard } from './native-compaction.ts'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { appendPluginRecord } from './session-records.ts'
@@ -321,6 +322,7 @@ export function apply(ctx: Context, config: Config): void {
     && config.editMode.get() === 'tolerant' && config.duplicateGateMode.get() !== 'off' ? misses : undefined
   const adapter = new RwkvAdapter(() => ({ ...settingsOf(config, ctx), missGuard: missGuard() }))
   ctx.llm.registerAdapter(config.providers, adapter)
+  installCompactionGuard(ctx, config.providers)
   ctx.on('llm/stream', (options, next) => config.providers.includes(options.provider)
     ? adapter.withRequestBudget(options, next)
     : next())
