@@ -321,6 +321,9 @@ export function apply(ctx: Context, config: Config): void {
     && config.editMode.get() === 'tolerant' && config.duplicateGateMode.get() !== 'off' ? misses : undefined
   const adapter = new RwkvAdapter(() => ({ ...settingsOf(config, ctx), missGuard: missGuard() }))
   ctx.llm.registerAdapter(config.providers, adapter)
+  ctx.on('llm/stream', (options, next) => config.providers.includes(options.provider)
+    ? adapter.withRequestBudget(options, next)
+    : next())
   ;(ctx as unknown as { provide: (service: string, value: unknown) => void }).provide(
     'rwkvSessionCleanup',
     async (sessionId: string): Promise<void> => {

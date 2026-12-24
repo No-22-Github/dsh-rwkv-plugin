@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
@@ -126,6 +127,27 @@ export class RwkvAdapter extends LlmAdapter {
     return this.current()
   }
 
+  private readonly requestBudget = new AsyncLocalStorage<number>()
+
+  // DSH fits maxTokens against its pre-fold history after llm/stream. Carry
+  // the original cap across lazy iteration without changing shared options.
+  withRequestBudget(options: GenerateOptions<string>, next: () => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk> {
+    if (options.purpose !== undefined) return next()
+    const cap = options.maxTokens ?? this.settings.harness.answerMaxTokens
+    const budget = this.requestBudget
+    const stream = next()
+    return {
+      [Symbol.asyncIterator]() {
+        const iterator = stream[Symbol.asyncIterator]()
+        return {
+          next: () => budget.run(cap, () => iterator.next()),
+          return: iterator.return?.bind(iterator),
+          throw: iterator.throw?.bind(iterator),
+        }
+      },
+    }
+  }
+
   override providerInfo(provider: string) {
     return { id: provider, name: 'RWKV' }
   }
@@ -226,14 +248,15 @@ export class RwkvAdapter extends LlmAdapter {
     const effectiveTimeZone = (typeof sessionEnv?.timeZone === 'string' && sessionEnv.timeZone !== '')
       ? sessionEnv.timeZone
       : this.settings.timeZone
+    const maxTokens = this.requestBudget.getStore() ?? options.maxTokens
     const harness: HarnessConfig = {
       ...this.settings.harness,
       ...config.thinking ? { thinking: config.thinking } : {},
       ...config.historyEmptyThink === undefined ? {} : { historyEmptyThink: config.historyEmptyThink },
       ...options.temperature === undefined ? {} : { sampling: { ...this.settings.harness.sampling, temperature: options.temperature } },
-      ...options.maxTokens === undefined ? {} : {
-        decisionMaxTokens: Math.min(this.settings.harness.decisionMaxTokens, options.maxTokens),
-        answerMaxTokens: Math.min(this.settings.harness.answerMaxTokens, options.maxTokens),
+      ...maxTokens === undefined ? {} : {
+        decisionMaxTokens: Math.min(this.settings.harness.decisionMaxTokens, maxTokens),
+        answerMaxTokens: Math.min(this.settings.harness.answerMaxTokens, maxTokens),
       },
       ...this.settings.currentDate ? { dateLine: currentDateLine(effectiveEpochMs, effectiveTimeZone) } : {},
       ...this.settings.relay === undefined ? {} : { relay: this.settings.relay },
