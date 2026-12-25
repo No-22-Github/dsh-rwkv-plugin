@@ -1098,3 +1098,18 @@ test('loop guard counts whole Unicode code points, preserving split-delta semant
   }
   assert.equal(split.write('\ud83d'), true)
 })
+
+test('answer transition preserves earlier tool reminders only in prefix reuse mode', async () => {
+  const history: HistoryItem[] = [{ kind: 'user', text: 'List file contents' }]
+  for (let i = 0; i < 4; i++) {
+    history.push(...call(String(i), 'read_file', { path: String(i) }))
+  }
+  const prompt = async (reuseAnswerPrefix: boolean) => {
+    const generator = new ScriptedGenerator(['>ok</think>Here is the result.'])
+    await decideStep({ history, tools, config: { ...harness, maxSteps: 4, reuseAnswerPrefix }, generator })
+    return generator.prompts[0]!
+  }
+  const marker = 'Use the Tool results above'
+  assert.equal((await prompt(false)).split(marker).length - 1, 0)
+  assert.equal((await prompt(true)).split(marker).length - 1, 3)
+})

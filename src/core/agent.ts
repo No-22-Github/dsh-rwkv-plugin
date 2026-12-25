@@ -120,6 +120,7 @@ export interface HarnessConfig {
   readonly duplicateGateMode?: DuplicateGateMode
   /** Per-step post-tool reminder mode in the current turn: 'current_turn' (default), 'failure_only', or 'none'. */
   readonly postToolReminderMode?: PostToolReminderMode
+  readonly reuseAnswerPrefix?: boolean
   /** Attempt-2 answer prefill mode: 'default', 'zh-only' (avoids English opener collision), or 'none'. */
   readonly answerOpenerMode?: 'default' | 'zh-only' | 'none'
   /** Whether answer-stage failure replaces empty outputs with "I looked up..." summary (default true). */
@@ -460,7 +461,10 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
 
   const answerStage = async (entries: readonly Entry[], prelude: readonly string[], allowTools = false): Promise<StepResult> => {
     const staged: Entry[] = [
-      ...entries.filter(entry => !(entry.role === 'user' && entry.text === reminder)),
+      // Older reminders are already part of the actor's cached history.
+      // Drop the trailing one so it cannot compete with the answer instruction.
+      ...entries.filter((entry, index) => (config.reuseAnswerPrefix && index < entries.length - 1)
+        || !(entry.role === 'user' && entry.text === reminder)),
       ...prelude.map(text => ({ role: 'user' as const, text })),
       { role: 'user', text: oneStageAnswerInstruction() },
     ]

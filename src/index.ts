@@ -77,6 +77,7 @@ export interface Settings {
   bashLogHygiene: boolean
   guards: boolean
   duplicateGateMode: 'epoch' | 'bounded' | 'adjacent' | 'off'
+  reuseAnswerPrefix: boolean
   postToolReminderMode: PostToolReminderMode
   answerOpenerMode: 'default' | 'zh-only' | 'none'
   fallbackSummary: boolean
@@ -192,6 +193,8 @@ export const Config = z.object({
     .description('Harness interventions: format re-asks, duplicate / failure gates, over-budget think close, answer-stage re-asks and fallbacks. Off: the model\'s output stands.').volatile(),
   duplicateGateMode: z.union(['epoch', 'bounded', 'adjacent', 'off']).default('bounded')
     .description('Duplicate gate mode when guards is true: bounded (default), epoch, adjacent (only consecutive identical calls), or off.').volatile(),
+  reuseAnswerPrefix: z.boolean().default(false)
+    .description('Preserve earlier tool reminders when entering the answer stage for prefix reuse.').volatile(),
   postToolReminderMode: z.union(['current_turn', 'failure_only', 'none']).default('current_turn')
     .description('Per-step post-tool reminder mode for the current turn: current_turn (default: ok + failure reminders), failure_only (omit ok reminder, keep failure reminder), or none (omit both in transcript; guards stay intact).').volatile(),
   answerOpenerMode: z.union(['default', 'zh-only', 'none']).default('zh-only')
@@ -256,6 +259,7 @@ function settingsOf(config: Config, ctx: Context): AdapterSettings {
       outputRepairs: config.outputRepairs.get(),
       guards: config.guards.get(),
       duplicateGateMode: config.duplicateGateMode.get(),
+      reuseAnswerPrefix: config.reuseAnswerPrefix.get(),
       postToolReminderMode: config.postToolReminderMode.get(),
       answerOpenerMode: config.answerOpenerMode.get(),
       fallbackSummary: config.fallbackSummary.get(),
