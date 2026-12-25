@@ -10,6 +10,7 @@ cd "$(dirname "$0")/.."
 mkdir -p node_modules/@deepseek-ai
 link() { ln -sfn "$DSH_ROOT/$2" "node_modules/@deepseek-ai/$1"; echo "@deepseek-ai/$1 -> $DSH_ROOT/$2"; }
 link cordis vendor/cordis
+link cordis-plugin-loader vendor/loader
 link schemastery vendor/schemastery
 link dsh-brand packages/util/brand
 link dsh-llm packages/llm/llm
@@ -19,6 +20,8 @@ if [[ -d "$DSH_ROOT/packages/core/session-store" ]]; then
   link dsh-session-store packages/core/session-store
 fi
 link dsh-tools packages/core/tools
+link dsh-tool-subagent packages/subagent/tool-subagent
+link dsh-client-ui-primitives packages/client/ui-primitives
 
 react_pkg="$(ls -d "$DSH_ROOT"/node_modules/.pnpm/react@*/node_modules/react 2>/dev/null | tail -1 || true)"
 react_types="$(ls -d "$DSH_ROOT"/node_modules/.pnpm/@types+react@*/node_modules/@types/react 2>/dev/null | tail -1 || true)"

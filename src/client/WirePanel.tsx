@@ -20,7 +20,7 @@ type ViewMode = 'model' | 'full'
 interface LiveWireSnapshot {
   readonly sessionId: string
   readonly model: string
-  readonly stage: 'decision' | 'answer' | 'card' | 'idle'
+  readonly stage: 'decision' | 'answer' | 'idle'
   readonly streaming: boolean
   readonly prompt: string
   readonly fullPrompt?: string

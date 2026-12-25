@@ -1,15 +1,16 @@
+import { useId } from 'react'
+import { SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives/client'
+
 /** Segmented pill toggle shared by settings panels. */
 export function Segment<T extends string>(props: {
+  label: string
   value: T
   options: readonly (readonly [T, string])[]
   onChange: (value: T) => void
   disabled?: boolean
 }) {
   return (
-    <div className="rwkv-segment" role="group">
-      {props.options.map(([value, label]) => (
-        <button key={value} type="button" aria-pressed={props.value === value} disabled={props.disabled} onClick={() => props.onChange(value)}>{label}</button>
-      ))}
-    </div>
+    <SegmentedControl {...props} id={useId()} className="rwkv-segment"
+      options={props.options.map(([value, label]) => ({ value, label }))} />
   )
 }

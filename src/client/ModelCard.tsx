@@ -1,5 +1,6 @@
 // Model list cards and inline model editor for `RwkvSettings.tsx`.
 
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { useEffect, useState } from 'react'
 import type { ThinkingMode } from '../core/thinking.ts'
 import { AdapterPicker } from './AdapterPicker.tsx'
@@ -12,7 +13,7 @@ import { isHttpUrl, normalizeBaseURL } from './url.ts'
 export interface ModelDraft {
   id: string
   name?: string
-  backend: 'lightning' | 'irwkv'
+  backend: 'lightning' | 'irwkv' | 'openai'
   baseURL: string
   model: string
   apiKey?: string
@@ -28,13 +29,14 @@ export interface ModelDraft {
 
 export const BLANK_MODEL: ModelDraft = { id: '', backend: 'lightning', baseURL: '', model: '', contextWindow: 32768 }
 
-const BACKEND_LABEL = { lightning: 'rwkv_lightning', irwkv: 'iRWKV' } as const
+const BACKEND_LABEL = { lightning: 'rwkv_lightning', irwkv: 'iRWKV', openai: 'OpenAI Chat' } as const
 
 /** Drops blank optional fields so the Host schema sees absent values, not empty strings. */
 export function cleanModel(model: ModelDraft): ModelDraft {
   const result: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(model)) {
     if (value === '' || value === undefined) continue
+    if (model.backend !== 'lightning' && ['stateId', 'adapterId', 'adapter'].includes(key)) continue
     if (key === 'adapter') {
       const id = (value as { id?: unknown }).id
       if (typeof id === 'string' && id !== '' && !model.adapterId) result.adapterId = id
@@ -43,6 +45,7 @@ export function cleanModel(model: ModelDraft): ModelDraft {
     if (key === 'headers' && Object.keys(value as object).length === 0) continue
     result[key] = value
   }
+  if (model.backend === 'openai' && model.thinking !== 'off') result.thinking = 'auto'
   return result as unknown as ModelDraft
 }
 
@@ -107,7 +110,7 @@ export function ModelEditor(props: {
     setBusy(true)
     const ok = await props.onSave(cleanModel({ ...draft, id: draft.id.trim(), baseURL: normalizeBaseURL(draft.baseURL), model: draft.model.trim() }))
     setBusy(false)
-    if (!ok) setFailure('Host 没有接受这份配置（校验失败，或配置已在别处修改），草稿已保留')
+    if (!ok) setFailure('草稿已保留，请检查页面提示')
   }
   return (
     <div className="rwkv-editor">
@@ -115,15 +118,16 @@ export function ModelEditor(props: {
         <span className="rwkv-editor-title">{draft.name || draft.id || '新模型'}</span>
         <span className="rwkv-editor-sub">rwkv/{draft.id || '…'}</span>
       </div>
-      <Field label="后端">
-        <Segment
+      <Field label="后端" hint={draft.backend === 'openai' ? '使用 /v1/chat/completions，工具调用沿用插件协议。' : undefined}>
+        <Segment label="后端"
           value={draft.backend} disabled={disabled}
-          options={[['lightning', 'rwkv_lightning CUDA'], ['irwkv', 'iRWKV（vLLM）']] as const}
+          options={[['lightning', 'rwkv_lightning CUDA'], ['irwkv', 'iRWKV（vLLM）'], ['openai', 'OpenAI Chat']] as const}
           onChange={value => set('backend', value)}
         />
       </Field>
       <div className="rwkv-grid">
-        <Field label="服务地址"><TextInput value={draft.baseURL} disabled={disabled} placeholder="100.64.0.8:8060" onChange={value => set('baseURL', value)} /></Field>
+        <Field label="服务地址"><TextInput value={draft.baseURL} disabled={disabled} placeholder={draft.backend === 'openai' ? 'https://api.openai.com/v1' : '100.64.0.8:8060'} onChange={value => set('baseURL', value)} /></Field>
+        <Field label={lightning ? '密码' : 'API 密钥'}><TextInput type="password" value={draft.apiKey} disabled={disabled} placeholder="留空表示不需要" onChange={value => set('apiKey', value)} /></Field>
         <Field label="上游模型 ID" hint={modelHint}>
           <ComboInput value={draft.model} options={server.models ?? []} disabled={disabled} placeholder="自动从服务器读取" align="end" onChange={value => setUpstream(value)} />
         </Field>
@@ -131,32 +135,36 @@ export function ModelEditor(props: {
         <Field label="显示名"><TextInput value={draft.name} disabled={disabled} placeholder="默认同上游模型 ID" onChange={value => { setNameLinked(value.trim() === ''); set('name', value) }} /></Field>
       </div>
       {lightning ? (
-        <>
-          <StatePicker
-            connection={connection}
-            value={draft.stateId} disabled={disabled}
-            onChange={id => set('stateId', id)}
-          />
-          <AdapterPicker
-            connection={connection}
-            value={draft.adapterId ?? draft.adapter?.id} disabled={disabled}
-            onChange={id => {
-              set('adapterId', id)
-              set('adapter', undefined)
-            }}
-          />
-        </>
+        <details className="rwkv-details">
+          <summary className="rwkv-summary">
+            State 与 Adapter{draft.stateId ? ' · 已选 State' : ''}{draft.adapterId || draft.adapter?.id ? ' · 已选 Adapter' : ''}
+          </summary>
+          <div className="rwkv-details-body">
+            <StatePicker
+              connection={connection}
+              value={draft.stateId} disabled={disabled}
+              onChange={id => set('stateId', id)}
+            />
+            <AdapterPicker
+              connection={connection}
+              value={draft.adapterId ?? draft.adapter?.id} disabled={disabled}
+              onChange={id => {
+                set('adapterId', id)
+                set('adapter', undefined)
+              }}
+            />
+          </div>
+        </details>
       ) : null}
       <details className="rwkv-details">
-        <summary className="rwkv-summary">自定义设置</summary>
+        <summary className="rwkv-summary">模型覆盖与请求头</summary>
         <div className="rwkv-details-body">
           <div className="rwkv-grid">
-            <Field label={lightning ? '密码' : 'API 密钥'}><TextInput type="password" value={draft.apiKey} disabled={disabled} placeholder="留空表示不需要" onChange={value => set('apiKey', value)} /></Field>
             <Field label="上下文窗口"><NumberInput value={draft.contextWindow} disabled={disabled} placeholder="32768" onChange={value => set('contextWindow', value)} /></Field>
             <Field label="思考">
               <SelectInput
-                value={draft.thinking ?? ''} disabled={disabled}
-                options={[['', '跟随运行参数'], ...THINKING_MODE_OPTIONS] as const}
+                value={draft.backend === 'openai' && draft.thinking !== 'off' ? '' : draft.thinking ?? ''} disabled={disabled}
+                options={draft.backend === 'openai' ? [['', '自动识别'], ['off', '关闭']] : [['', '跟随运行参数'], ...THINKING_MODE_OPTIONS]}
                 onChange={value => set('thinking', (value || undefined) as ThinkingMode | undefined)}
               />
             </Field>
@@ -205,16 +213,16 @@ export function ModelCard(props: {
   const stateId = model.backend === 'lightning' ? model.stateId : undefined
   const adapterId = model.backend === 'lightning' ? (model.adapterId ?? model.adapter?.id) : undefined
   return (
-    <li className="rwkv-card">
+    <li>
       <div className="rwkv-head">
         <span className="rwkv-identity">
           <span className="rwkv-name">{model.name || model.id}</span>
-          <span className="rwkv-tag">{BACKEND_LABEL[model.backend]}</span>
           {stateId ? <span className="rwkv-dot" title={`state ${stateId}`} /> : null}
           {adapterId ? <span className="rwkv-dot" title={`adapter ${adapterId}`} /> : null}
         </span>
         <span className="rwkv-meta">
-          {model.model}
+          {BACKEND_LABEL[model.backend]}
+          {model.model !== (model.name || model.id) ? ` · ${model.model}` : ''}
           {stateId ? ` · state ${stateId}` : ''}
           {adapterId ? ` · adapter ${adapterId}` : ''}
           {formatModelThinkingBadge(model.thinking, model.historyEmptyThink, props.globalHistoryEmptyThink)}
@@ -222,13 +230,13 @@ export function ModelCard(props: {
         <span className="rwkv-actions">
           {props.editing ? null : confirming ? (
             <>
-              <button type="button" className="rwkv-link" onClick={() => setConfirming(false)}>取消</button>
-              <button type="button" className="rwkv-btn rwkv-secondary rwkv-small rwkv-danger" disabled={props.disabled} onClick={() => { void props.onRemove() }}>确认删除</button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>取消</Button>
+              <Button size="sm" variant="outline" className="rwkv-danger" disabled={props.disabled} onClick={() => { void props.onRemove() }}>确认删除</Button>
             </>
           ) : (
             <>
-              <button type="button" className="rwkv-link" disabled={props.disabled} onClick={() => setConfirming(true)}>删除</button>
-              <button type="button" className="rwkv-btn rwkv-secondary rwkv-small" disabled={props.disabled} onClick={props.onEdit}>编辑</button>
+              <Button size="sm" variant="ghost" disabled={props.disabled} onClick={() => setConfirming(true)}>删除</Button>
+              <Button size="sm" variant="outline" disabled={props.disabled} onClick={props.onEdit}>编辑</Button>
             </>
           )}
         </span>

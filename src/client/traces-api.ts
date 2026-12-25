@@ -32,9 +32,6 @@ export interface TraceRecord {
   /** Step records: the arguments DSH received (long strings cut) and how they differ from the model's. */
   readonly args?: Record<string, unknown>
   readonly changes?: readonly ArgumentChange[]
-  /** Card records only: the history range this handoff card replaced. */
-  readonly relay?: RelayCardTrace
-  /** Decision records in worklist mode. */
   readonly worklist?: WorklistStepTrace
   /** Context fold event triggered right before this generation. */
   readonly fold?: ContextFoldTrace
@@ -58,8 +55,6 @@ export function foldKindLabel(kind: string): string {
   switch (kind) {
     case 'prior-turn': return '跨轮上下文压缩'
     case 'stage-archive': return '阶段归档折叠'
-    case 'worklist': return '工单检查点折叠'
-    case 'relay': return '交接卡压缩'
     default: return '上下文折叠'
   }
 }
@@ -75,17 +70,6 @@ export function foldDetailText(fold: ContextFoldTrace): string {
 export interface WorklistStepTrace {
   readonly promptTokens: number
   readonly budgetTokens: number
-  readonly checkpointAt?: number
-  readonly nudged: boolean
-}
-
-/** Where the relay cut the conversation, and the card the model reads instead. */
-export interface RelayCardTrace {
-  readonly from: number
-  readonly to: number
-  readonly turn: number
-  readonly fallback: boolean
-  readonly card: string
 }
 
 export interface ArgumentChange {
@@ -175,7 +159,7 @@ export const OUTCOME_LABEL: Record<string, string> = {
   'duplicate-retry': '重复调用，再给一次',
   'closeout': '强制收尾',
   'rejected unknown-tool': '未知工具',
-  'rejected blocked': '调用被拦截（连续失败或连续更新工单）',
+  'rejected blocked': '调用被拦截（连续失败）',
   'empty-exit': 'no_tool 没写回答',
   'raw': '原样输出（未修）',
 }
@@ -208,13 +192,7 @@ export const REPAIR_LABEL: Record<string, string> = {
 }
 
 export const isGeneration = (record: TraceRecord) => record.stage === 'decision' || record.stage === 'answer'
-/** A relay handoff card: a generation like any other, but its own row in the ledger. */
-export const isCard = (record: TraceRecord) => record.stage === 'card'
-
-/** The plugin touched this generation: a repair, a re-ask, a gate, a closeout, a fallback card. */
 export function touched(record: TraceRecord): boolean {
-  // A card that had to fall back to the generated summary is a crutch too.
-  if (isCard(record)) return record.relay?.fallback === true || record.outcome === 'card-empty' || record.outcome === 'card-failed'
   if (!isGeneration(record) || record.outcome === undefined) return false
   return !((record.outcome === 'run' || record.outcome === 'final') && (record.repairs ?? []).length === 0)
 }

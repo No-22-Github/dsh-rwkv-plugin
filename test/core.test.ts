@@ -941,7 +941,7 @@ test('thinking=empty prefills withheld closed empty think, keeps trained prompt,
 
   // 2) Final answer response with leading ">" — must not leak ">" into final text or stream
   const genFinal: Generator = {
-    generate(request: GenerateRequest, onDelta?: (delta: string) => void): Promise<GenerateResult> {
+    generate(_request: GenerateRequest, onDelta?: (delta: string) => void): Promise<GenerateResult> {
       const chunks = ['>', 'The file contains ', 'BUDGET-READY.']
       for (const ch of chunks) onDelta?.(ch)
       return Promise.resolve({ text: chunks.join(''), finish: 'stop', completionTokens: 8 })
@@ -1084,4 +1084,17 @@ test('an unchanged edit miss gets one correction after reread, including mapped 
   assert.equal(again.prompts.length, 3)
   const off = await decideStep({ history, config, tools, generator: new ScriptedGenerator([emit(args.old_text)]) })
   assert.equal(off.decision.type, 'tool')
+})
+
+test('loop guard counts whole Unicode code points, preserving split-delta semantics', () => {
+  const whole = new LoopGuard()
+  // 24 code points form the first gram, then 767 repeated grams fill the window.
+  assert.equal(whole.write('🙂'.repeat(790)), false)
+  assert.equal(whole.write('🙂'), true)
+  const split = new LoopGuard()
+  for (let i = 0; i < 395; i++) {
+    assert.equal(split.write('\ud83d'), false)
+    assert.equal(split.write('\ude42'), false)
+  }
+  assert.equal(split.write('\ud83d'), true)
 })

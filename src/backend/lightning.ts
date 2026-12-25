@@ -8,14 +8,13 @@ import { gzipSync } from 'node:zlib'
 import { COMPRESS_REQUEST_MIN_BYTES, DEFAULT_COMPRESS_REQUEST } from '../core/defaults.ts'
 import {
   BackendError,
-  readCompletionPayload,
   responseError,
   v1Root,
   type GenerateRequest,
   type GenerateResult,
   type Generator,
 } from './generator.ts'
-import { finishCompletion, readCompletionStream } from './stream.ts'
+import { readCompletionResponse } from './stream.ts'
 
 /** rwkv_lightning_cuda rejects state uploads over 512 MiB. */
 export const MAX_STATE_UPLOAD_BYTES = 512 << 20
@@ -118,22 +117,7 @@ export class LightningClient implements Generator {
     })
     if (!response.ok) throw await responseError(response, this.config.password)
     try {
-      if (logprobs) {
-        let completion: unknown
-        try {
-          completion = await response.json()
-        } catch {
-          throw new BackendError('non-streaming completion response is not JSON', 'PROVIDER_PROTOCOL_ERROR')
-        }
-        return finishCompletion(readCompletionPayload(completion), {
-          stops: request.stops,
-          maxTokens: request.maxTokens,
-          loopGuard: this.config.loopGuard ?? true,
-          ...onDelta ? { onDelta } : {},
-        })
-      }
-      if (response.body === null) throw new BackendError('streaming response has no body', 'PROVIDER_PROTOCOL_ERROR')
-      return await readCompletionStream(response.body, data => {
+      return await readCompletionResponse(response, logprobs, data => {
         const chunk = data as {
           choices?: { index?: number; delta?: { content?: string }; finish_reason?: string }[]
           usage?: { prompt_tokens?: number; completion_tokens?: number }

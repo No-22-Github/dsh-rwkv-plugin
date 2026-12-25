@@ -1,14 +1,6 @@
 // Lenient tool-name resolution, argument key aliases, scalar coercion, and
 // DSH native value shape repairs for 7B outputs.
 
-import { editLinesAliasesFor } from './edit-modes/index.ts'
-import { normalizeLineEditArgs } from './edit-modes/line-edit.ts'
-import {
-  normalizeWorklistStatus,
-  parsePlanItems,
-  TODO_PLAN_TOOL,
-  TODO_UPDATE_TOOL,
-} from './todo-state.ts'
 import { BUILTIN_MAPPINGS, finiteInt, nonEmptyStr, type Args, type WireTool } from './tool-mappings.ts'
 
 /**
@@ -24,8 +16,6 @@ const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   grep: 'search_text', search: 'search_text', search_files: 'search_text',
   shell: 'bash', run: 'bash', terminal: 'bash', execute_command: 'bash', run_command: 'bash',
   fetch: 'web_fetch', webfetch: 'web_fetch', search_web: 'web_search', websearch: 'web_search',
-  worklist_plan: TODO_PLAN_TOOL, plan_todo: TODO_PLAN_TOOL,
-  worklist_update: TODO_UPDATE_TOOL, update_todo: TODO_UPDATE_TOOL,
 }
 
 /** The offered tool a model-written name refers to, and whether an alias was needed. */
@@ -38,10 +28,6 @@ export function resolveTool(tools: readonly WireTool[], name: string): { tool: W
     ?? tools.find(tool => tool.dshName.toLowerCase() === lower)
     // DSH-named catalog: the trained names (read_file, ...) and their aliases.
     ?? tools.find(tool => BUILTIN_MAPPINGS[tool.dshName]?.wireName === (TOOL_NAME_ALIASES[lower] ?? lower))
-    // Cross-harness compatibility: when `edit_lines` replaces `edit`, route `edit`/`edit_file` calls to `edit_lines`.
-    ?? ((lower === 'edit' || lower === 'edit_file' || TOOL_NAME_ALIASES[lower] === 'edit_file')
-      ? tools.find(tool => tool.dshName === 'edit_lines')
-      : undefined)
   return target ? { tool: target, aliased: true } : undefined
 }
 
@@ -57,23 +43,11 @@ const ARGUMENT_ALIASES: Readonly<Record<string, Readonly<Record<string, readonly
     old_text: ['old_string', 'old_str', 'old', 'search', 'find', 'original'],
     new_text: ['new_string', 'new_str', 'new', 'replace', 'replacement', 'updated'],
   },
-  edit_lines: {
-    path: PATH_ALIASES,
-    start_line: ['line_start', 'from_line', 'start', 'line'],
-    end_line: ['line_end', 'to_line', 'end'],
-    new_text: ['new_string', 'new_str', 'text', 'content', 'replacement', 'lines'],
-  },
   list_files: { path: ['directory', 'dir', 'folder', 'dir_path'], pattern: ['glob'] },
   search_text: { query: ['pattern', 'text', 'search', 'keyword', 'regex'], path: ['file_path', 'directory', 'dir'] },
   bash: { command: ['cmd', 'script', 'code', 'shell'] },
   web_fetch: { url: ['link', 'href', 'page'] },
   web_search: { query: ['q', 'keywords', 'search', 'search_query'] },
-  [TODO_PLAN_TOOL]: { items: ['todos', 'tasks', 'steps', 'plan'] },
-  [TODO_UPDATE_TOOL]: {
-    id: ['index', 'item_id', 'task_id', 'step'],
-    note: ['notes', 'summary', 'finding', 'findings', 'conclusion', 'result'],
-    content: ['title', 'task', 'text', 'description'],
-  },
 }
 
 /** The same table for DSH-named tools: trained and Claude-style keys -> DSH keys. */
@@ -85,19 +59,11 @@ const NATIVE_ARGUMENT_ALIASES: Readonly<Record<string, Readonly<Record<string, r
     old_string: ['old_text', 'old_str', 'old', 'search', 'find', 'original'],
     new_string: ['new_text', 'new_str', 'new', 'replace', 'replacement', 'updated'],
   },
-  edit_lines: {
-    file_path: NATIVE_PATH_ALIASES,
-    start_line: ['line_start', 'from_line', 'start', 'line', 'offset'],
-    end_line: ['line_end', 'to_line', 'end'],
-    new_text: ['new_string', 'new_str', 'text', 'content', 'replacement', 'lines'],
-  },
   glob: { pattern: ['glob'], path: ['directory', 'dir', 'folder', 'dir_path'] },
   grep: { pattern: ['query', 'text', 'search', 'keyword', 'regex'], path: ['file_path', 'directory', 'dir'] },
   bash: { command: ['cmd', 'script', 'code', 'shell'] },
   web_fetch: { url: ['link', 'href', 'page'] },
   web_search: { queries: ['query', 'q', 'keywords', 'search', 'search_query'] },
-  [TODO_PLAN_TOOL]: ARGUMENT_ALIASES[TODO_PLAN_TOOL]!,
-  [TODO_UPDATE_TOOL]: ARGUMENT_ALIASES[TODO_UPDATE_TOOL]!,
 }
 
 function renameAliases(args: Args, aliases: Readonly<Record<string, readonly string[]>>): Args | undefined {
@@ -117,15 +83,10 @@ const looseInt = (value: unknown) => finiteInt(typeof value === 'string' ? Numbe
 
 /** DSH-named tools: alias keys, end_line -> limit, a lone query string -> queries, a bash description. */
 function normalizeNativeArguments(tool: WireTool, args: Args): Args {
-  const aliases = tool.dshName === 'edit_lines'
-    ? editLinesAliasesFor({ native: true })
-    : NATIVE_ARGUMENT_ALIASES[tool.dshName]
+  const aliases = NATIVE_ARGUMENT_ALIASES[tool.dshName]
   if (aliases === undefined) return args
   let out = renameAliases(args, aliases)
   const current = out ?? args
-  if (tool.dshName === 'edit_lines' && current.edits !== undefined) {
-    out = normalizeLineEditArgs(current)
-  }
   if (tool.dshName === 'read' && current.end_line !== undefined) {
     const start = looseInt(current.offset) ?? 1
     const end = looseInt(current.end_line)
@@ -153,14 +114,9 @@ function normalizeNativeArguments(tool: WireTool, args: Args): Args {
  */
 export function normalizeArguments(tool: WireTool, args: Args): Args {
   if (tool.native === true) return normalizeNativeArguments(tool, args)
-  const aliases = tool.name === 'edit_lines'
-    ? editLinesAliasesFor({ native: false })
-    : ARGUMENT_ALIASES[tool.name]
+  const aliases = ARGUMENT_ALIASES[tool.name]
   if (aliases === undefined) return args
   let out = renameAliases(args, aliases)
-  if (tool.name === 'edit_lines' && (out ?? args).edits !== undefined) {
-    out = normalizeLineEditArgs(out ?? args)
-  }
   if (tool.name === 'read_file' && args.start_line === undefined && args.offset !== undefined) {
     const start = looseInt(args.offset)
     const limit = looseInt(args.limit)
@@ -235,20 +191,6 @@ export function repairNativeValues(tool: WireTool, args: Args): { args: Args; re
         else delete edit().limit
         repairs.push(`${key}_below_one`)
       }
-    }
-  }
-  if (tool.dshName === TODO_PLAN_TOOL && current().items !== undefined) {
-    const parsed = parsePlanItems(current().items)
-    if (parsed !== undefined && JSON.stringify(parsed) !== JSON.stringify(current().items)) {
-      edit().items = parsed
-      repairs.push('plan_items_coerced')
-    }
-  }
-  if (tool.dshName === TODO_UPDATE_TOOL && typeof current().status === 'string') {
-    const normalized = normalizeWorklistStatus(current().status)
-    if (normalized !== undefined && normalized !== current().status) {
-      edit().status = normalized
-      repairs.push('worklist_status_alias')
     }
   }
   return { args: out ?? args, repairs }

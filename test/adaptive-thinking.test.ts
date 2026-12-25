@@ -3,7 +3,7 @@ import test from 'node:test'
 import { RwkvAdapter } from '../src/adapter.ts'
 import type { GenerateRequest, GenerateResult, Generator } from '../src/backend/generator.ts'
 import { decideStep, DEFAULT_HARNESS, type HarnessConfig } from '../src/core/agent.ts'
-import { foldCompletedTurn, foldCompletedTurnCompact, historyItemPromptBytes, itemsTokens } from '../src/core/fold-pairs.ts'
+import { foldCompletedTurnCompact, historyItemPromptBytes, itemsTokens } from '../src/core/fold-pairs.ts'
 import type { HistoryItem } from '../src/core/policy.ts'
 import { formatHistoryThink, renderPrompt, systemPrompt } from '../src/core/prompt.ts'
 import { ThinkSplitter } from '../src/core/step-gates.ts'
@@ -193,14 +193,10 @@ test('keepCompletedTurnReasoning and historyThinkMaxTokens across foldCompletedT
   const asstDefault = foldedDefault.find(i => i.kind === 'assistant')
   assert.equal(asstDefault?.kind === 'assistant' ? asstDefault.reasoning : 'missing', undefined)
 
-  // Opt-in keepReasoning preserves final assistant reasoning in both compact and legacy folders
+  // Opt-in keepReasoning preserves final assistant reasoning
   const foldedKeep = foldCompletedTurnCompact(history, 0, 4, undefined, { keepReasoning: true })
   const asstKeep = foldedKeep.find(i => i.kind === 'assistant')
   assert.equal(asstKeep?.kind === 'assistant' ? asstKeep.reasoning : undefined, longThink)
-
-  const foldedLegacyKeep = foldCompletedTurn(history, 0, 4, { keepReasoning: true })
-  const legacyAsst = foldedLegacyKeep.find(i => i.kind === 'assistant')
-  assert.equal(legacyAsst?.kind === 'assistant' ? legacyAsst.reasoning : undefined, longThink)
 
   // Token accounting reflects historyThinkMaxTokens
   const tokUncapped = itemsTokens(foldedKeep, false)
@@ -213,9 +209,6 @@ test('keepCompletedTurnReasoning and historyThinkMaxTokens across foldCompletedT
     systemTokens: 100,
     budgetTokens: 2000,
     backboneMaxTokens: 90,
-    passive: true,
-    immediatePriorFold: true,
-    inPlaceMask: true,
     historyEmptyThink: false,
     keepCompletedTurnReasoning: true,
     historyThinkMaxTokens: 100,

@@ -1,15 +1,6 @@
 // Built-in RWKV <-> DSH tool mappings (`agent-tool-v3` wire shapes and
 // bidirectional argument converters).
 
-import {
-  normalizeWorklistStatus,
-  parsePlanItems,
-  TODO_PLAN_DESCRIPTION,
-  TODO_PLAN_TOOL,
-  TODO_UPDATE_DESCRIPTION,
-  TODO_UPDATE_TOOL,
-} from './todo-state.ts'
-
 export interface DshToolSchema {
   readonly name: string
   readonly description: string
@@ -116,15 +107,6 @@ export const BUILTIN_MAPPINGS: Readonly<Record<string, ToolMapping>> = {
     toDsh: args => ({ file_path: workspacePath(args.path), old_string: args.old_text ?? '', new_string: args.new_text ?? '' }),
     fromDsh: args => ({ path: args.file_path, old_text: args.old_string, new_text: args.new_string }),
   },
-  // Line-range edit (src/line-edit.ts); offered only where that plugin is mounted.
-  edit_lines: {
-    wireName: 'edit_lines',
-    description: 'Replace a range of lines in a workspace text file, numbered as read_file shows them. end_line = start_line - 1 inserts before start_line.',
-    arguments: '{"path":"relative file path","start_line":"first line to replace","end_line":"last line to replace","new_text":"replacement lines without line numbers"}',
-    schema: { properties: { path: { type: 'string' }, start_line: { type: 'integer' }, end_line: { type: 'integer' }, new_text: { type: 'string' } } },
-    toDsh: args => ({ file_path: workspacePath(args.path), start_line: args.start_line, end_line: args.end_line, new_text: args.new_text ?? '' }),
-    fromDsh: args => ({ path: args.file_path, start_line: args.start_line, end_line: args.end_line, new_text: args.new_text }),
-  },
   glob: {
     wireName: 'list_files',
     description: 'List files below a workspace-relative path.',
@@ -171,39 +153,5 @@ export const BUILTIN_MAPPINGS: Readonly<Record<string, ToolMapping>> = {
       return { url: url ?? '' }
     },
     fromDsh: args => ({ url: args.url }),
-  },
-  // Stateful work list (src/todo.ts); offered when historyMode === 'worklist'.
-  [TODO_PLAN_TOOL]: {
-    wireName: TODO_PLAN_TOOL,
-    description: TODO_PLAN_DESCRIPTION,
-    arguments: '{"items":"array of string"}',
-    schema: { properties: { items: { type: 'array', items: { type: 'string' } } } },
-    toDsh: args => ({ items: parsePlanItems(args.items) ?? args.items }),
-    fromDsh: args => ({ items: args.items }),
-  },
-  [TODO_UPDATE_TOOL]: {
-    wireName: TODO_UPDATE_TOOL,
-    description: TODO_UPDATE_DESCRIPTION,
-    arguments: '{"id":"integer","status":"in_progress|completed|dropped","note":"optional Concrete findings, exact file paths/lines, applied edits, or test outcomes","content":"optional Refined title for this item if the initial wording was inaccurate"}',
-    schema: {
-      properties: {
-        id: { type: 'integer' },
-        status: { type: 'string', enum: ['in_progress', 'completed', 'dropped'] },
-        note: { type: 'string' },
-        content: { type: 'string' },
-      },
-    },
-    toDsh: args => stripUndefined({
-      id: finiteInt(typeof args.id === 'string' ? Number(args.id.trim()) : args.id) ?? args.id,
-      status: normalizeWorklistStatus(args.status) ?? args.status,
-      note: nonEmptyStr(args.note),
-      content: nonEmptyStr(args.content),
-    }),
-    fromDsh: args => stripUndefined({
-      id: args.id,
-      status: args.status,
-      note: args.note,
-      content: args.content,
-    }),
   },
 }

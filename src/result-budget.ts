@@ -24,7 +24,7 @@
 
 import { toolResponse } from './core/prompt.ts'
 import { providerOfExec, sessionIdOfExec, type AgentLike } from './dsh-host.ts'
-import { countTokens } from './tokenizer.ts'
+import { codePointSlices, countTokens } from './tokenizer.ts'
 
 /** RWKV tokens a tool result may take inline (as the model sees it, JSON-escaped). */
 export const RESULT_TOKEN_BUDGET = 3000
@@ -46,17 +46,15 @@ const GAP = '\n\n[...]\n\n'
  * the largest tested prefix that fits.
  */
 function fit(text: string, tokens: number, fromEnd: boolean, wrap: Wrap): string {
-  const chars = Array.from(text)
-  const piece = (count: number): string =>
-    fromEnd ? chars.slice(chars.length - count).join('') : chars.slice(0, count).join('')
+  const { length, piece } = codePointSlices(text)
   let low = 0
-  let high = chars.length
+  let high = length
   while (low < high) {
     const middle = Math.ceil((low + high) / 2)
-    if (countTokens(wrap(piece(middle))) <= tokens) low = middle
+    if (countTokens(wrap(piece(middle, fromEnd))) <= tokens) low = middle
     else high = middle - 1
   }
-  return piece(low)
+  return piece(low, fromEnd)
 }
 
 /** DSH spill-policy's notice (notice.ts formatSpillNotice), so DSH and its UI recognise it. */
@@ -92,38 +90,15 @@ export function spillText(text: string, budget: number, notice: (omittedBytes: n
 const READ_LINE = /^(\d+): /
 const READ_TOTAL = /^\n\n\((?:End of file - total (\d+) lines|Showing lines \d+-\d+ of (\d+)\.)/
 
-/** The file and the line numbers a DSH read result shows (as the model gets it), if it is one. */
-export function readWindow(text: string): { first: number; last: number } | undefined {
-  const open = text.indexOf('<content>\n')
-  const close = text.lastIndexOf('\n</content>')
-  if (open < 0 || close < open) return undefined
-  const body = text.slice(open + '<content>\n'.length, close)
-  const footerAt = body.lastIndexOf('\n\n(')
-  const lines = footerAt < 0 ? [] : body.slice(0, footerAt).split('\n')
-  const first = READ_LINE.exec(lines[0] ?? '')?.[1]
-  const last = READ_LINE.exec(lines.at(-1) ?? '')?.[1]
-  // Every shown line starts "N: ", so the last "\n\n(" is the footer; none shown
-  // (an empty file, an offset past the end) is the empty window 1-0.
-  return first === undefined || last === undefined ? { first: 1, last: 0 } : { first: Number(first), last: Number(last) }
-}
-
-/**
- * Event carrying the lines a read showed the model, after this budget has cut
- * it: the line-edit plugin (src/line-edit.ts, a separate DSH plugin) keeps
- * which lines each session has seen and refuses edits outside them.
- */
-export const READ_SHOWN_EVENT = 'rwkv/read-shown'
-
 /**
  * A DSH read result (`<content>` with "N: text" lines and a footer) shortened
- * to fit `budget` and optional `maxLines`, with read's own continuation footer;
+ * to fit `budget`, with read's own continuation footer;
  * undefined when it already fits or is not in that shape. At least one line is kept.
  */
 export function capReadResult(
   text: string,
   budget: number,
   wrap: Wrap = body => body,
-  maxLines?: number,
 ): string | undefined {
   const open = text.indexOf('<content>\n')
   const close = text.lastIndexOf('\n</content>')
@@ -133,8 +108,7 @@ export function capReadResult(
   const footerAt = body.lastIndexOf('\n\n(')
   if (footerAt < 0) return undefined
   const lines = body.slice(0, footerAt).split('\n')
-  const overLineCap = maxLines !== undefined && maxLines > 0 && lines.length > maxLines
-  if (!overLineCap && countTokens(wrap(text)) <= budget) return undefined
+  if (countTokens(wrap(text)) <= budget) return undefined
   const first = READ_LINE.exec(lines[0] ?? '')
   if (!first) return undefined
   // DSH's own footer knows the file's length unless read itself hit its byte cap.
@@ -148,7 +122,7 @@ export function capReadResult(
     return `${text.slice(0, start)}${lines.slice(0, count).join('\n')}\n\n${footer}${text.slice(close)}`
   }
   let low = 1
-  let high = overLineCap ? Math.min(lines.length, maxLines!) : lines.length
+  let high = lines.length
   while (low < high) {
     const middle = Math.ceil((low + high) / 2)
     if (countTokens(wrap(render(middle))) <= budget) low = middle
@@ -248,7 +222,6 @@ export interface ResultBudgetOptions {
   /** Provider ids whose sessions get the budget (the RWKV plugin's routes, or the teacher's). */
   readonly providers: () => readonly string[]
   readonly budget?: number
-  readonly maxReadLines?: () => number | undefined
   /** Opt-in: strip ANSI codes and fold consecutive duplicate lines in `bash` outputs before budgeting. */
   readonly bashLogHygiene?: () => boolean
   readonly log?: (message: string) => void
@@ -259,7 +232,6 @@ export function applyResultBudget(ctx: unknown, options: ResultBudgetOptions): v
   const budget = options.budget ?? RESULT_TOKEN_BUDGET
   const context = ctx as {
     on(event: string, listener: (exec: ExecLike, result: { content: readonly TextBlock[] }, next: () => Promise<Decision>) => Promise<Decision>): unknown
-    emit(event: string, ...args: unknown[]): void
     get(name: string): unknown
   }
   context.on('tools/post-execute', async (exec, result, next) => {
@@ -277,11 +249,8 @@ export function applyResultBudget(ctx: unknown, options: ResultBudgetOptions): v
     // of "result", a token or two either way.
     const wrap: Wrap = body => toolResponse(exec.name, true, body)
     if (exec.name === 'read') {
-      const lineCap = options.maxReadLines?.()
-      const bounded = capReadResult(text, budget, wrap, lineCap)
+      const bounded = capReadResult(text, budget, wrap)
       const finalText = bounded ?? text
-      const window = readWindow(finalText)
-      if (window !== undefined) context.emit(READ_SHOWN_EVENT, exec, window)
       return finalText === text ? decision : { ...decision, kind: 'accept', content: [{ type: 'text', text: finalText }] }
     }
     const isWebFetch = exec.name === 'web_fetch' || exec.name === 'webfetch'

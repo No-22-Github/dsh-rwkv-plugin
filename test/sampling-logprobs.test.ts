@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import Schema from '@deepseek-ai/schemastery'
 import { LightningClient } from '../src/backend/lightning.ts'
-import { finishCompletion, readCompletionStream } from '../src/backend/stream.ts'
+import { finishCompletion } from '../src/backend/stream.ts'
 import { IRWKVClient } from '../src/backend/irwkv.ts'
 import { readCompletionPayload, type GenerateRequest, type GenerateResult, type Generator, type TokenLogprob } from '../src/backend/generator.ts'
 import { decideStep, DEFAULT_HARNESS, type GenerationTrace, type HarnessConfig } from '../src/core/agent.ts'
@@ -16,7 +16,7 @@ import { AGENT_FAST_SAMPLING, resolveSampling } from '../src/core/defaults.ts'
 import type { HistoryItem } from '../src/core/policy.ts'
 import { buildCatalog } from '../src/core/tools.ts'
 import { Config } from '../src/index.ts'
-import { appendSessionTrace, MemoryTraces, readTrace, TraceLocation } from '../src/traces.ts'
+import { appendSessionTrace, flushAndEvictSessionTrace, MemoryTraces, readTrace, TraceLocation } from '../src/traces.ts'
 
 const tools = buildCatalog([{ name: 'read', description: '', parameters: {} }], { mode: 'mapped' })
 const history: HistoryItem[] = [{ kind: 'user', text: 'What is in a.txt?' }]
@@ -131,7 +131,6 @@ test('decideStep sends the configured sampling and records token logprobs when e
 
 test('decideStep accumulates logprobs across the think-stop resume generations', async () => {
   const requests: GenerateRequest[] = []
-  const traces: GenerationTrace[] = []
   const outputs = [
     { text: '<think>plan', finish: 'stop' as const, stop: '</tool_call>', tokenLogprobs: [{ token: '<think>', logprob: -0.1 }] },
     { text: '</think>\n<tool_call>{"name":"read","arguments":{"file_path":"a.txt"}}</tool_call>', finish: 'stop' as const, tokenLogprobs: [{ token: 'read', logprob: -0.2 }, { token: '.', logprob: -0.3 }] },
@@ -300,7 +299,7 @@ test('trace JSONL persists tokenLogprobs only when present', async () => {
   appendSessionTrace('s1', location, {
     at: '2026-12-10T00:00:01.000Z', model: 'm', stage: 'step', decision: 'tool read', repairs: [], attempts: 1,
   }, memory)
-  await new Promise(resolve => setTimeout(resolve, 20))
+  await flushAndEvictSessionTrace('s1', memory)
   const records = readTrace(join(dir, 's1.jsonl'))
   assert.deepEqual(records[0]!.tokenLogprobs, [{ token: 'a', logprob: -0.5, tokenId: 9 }])
   assert.equal('tokenLogprobs' in records[1]!, false)

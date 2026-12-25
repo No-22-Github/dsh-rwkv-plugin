@@ -17,15 +17,6 @@
 // and unchanged context lines keep the file's exact bytes so recall drift in
 // surrounding lines never reaches disk.
 
-import type { EditModeSpec } from './literal.ts'
-
-export const TOLERANT_EDIT_MODE: EditModeSpec = {
-  id: 'tolerant',
-  excludedTools: ['edit_lines'],
-  mountsEditLinesPlugin: false,
-  usesTolerantHook: true,
-}
-
 export type MatchLevel = 'fuzzy' | 'indentation' | 'blank-lines' | 'whitespace' | 'similar'
 
 const LEVEL_TEXT: Readonly<Record<MatchLevel, string>> = {
@@ -88,24 +79,34 @@ function normalizeFuzzyLine(line: string): string {
     .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, ' ')
 }
 
-function bigrams(text: string): Map<string, number> {
-  const map = new Map<string, number>()
-  for (let i = 0; i < text.length - 1; i++) {
-    const gram = text.slice(i, i + 2)
-    map.set(gram, (map.get(gram) ?? 0) + 1)
+/** Compare many lines with one reference. Pack each UTF-16 bigram losslessly. */
+export function similarityTo(a: string): (b: string) => number {
+  const grams = new Map<number, number>()
+  for (let i = 1; i < a.length; i++) {
+    const gram = (a.charCodeAt(i - 1) << 16) | a.charCodeAt(i)
+    grams.set(gram, (grams.get(gram) ?? 0) + 1)
   }
-  return map
+  return b => {
+    if (a === b) return 1
+    if (a.length < 2 || b.length < 2) return 0
+    const used = new Map<number, number>()
+    let shared = 0
+    for (let i = 1; i < b.length; i++) {
+      const gram = (b.charCodeAt(i - 1) << 16) | b.charCodeAt(i)
+      const limit = grams.get(gram)
+      if (limit === undefined) continue
+      const count = used.get(gram) ?? 0
+      if (count < limit) {
+        used.set(gram, count + 1)
+        shared++
+      }
+    }
+    return (2 * shared) / (a.length + b.length - 2)
+  }
 }
 
-/** Dice coefficient over character bigrams. */
 export function similarity(a: string, b: string): number {
-  if (a === b) return 1
-  if (a.length < 2 || b.length < 2) return 0
-  const x = bigrams(a)
-  const y = bigrams(b)
-  let shared = 0
-  for (const [gram, count] of x) shared += Math.min(count, y.get(gram) ?? 0)
-  return (2 * shared) / (a.length - 1 + b.length - 1)
+  return a === b ? 1 : similarityTo(a)(b)
 }
 
 interface Lines {
@@ -157,15 +158,13 @@ export function findRegion(content: string, oldText: string): RegionResult {
     const pool = file.text.map((_, i) => i).filter(i => !skipBlank || !isBlank(file.text[i]!))
     const oldKeys = oldIndex.map(i => key(old[i]!))
     const found: RegionMatch[] = []
-
+    if (pool.length < oldIndex.length) continue
+    const fileKeys = pool.map(i => key(file.text[i]!))
+    const single = oldKeys.length === 1
     for (let p = 0; p + oldIndex.length <= pool.length; p++) {
-      const window = pool.slice(p, p + oldIndex.length)
-      if (!skipBlank && window[window.length - 1]! - window[0]! !== oldIndex.length - 1) continue
-      const fileKeys = window.map(i => key(file.text[i]!))
-      const single = oldKeys.length === 1
       let ok = true
       for (let t = 0; t < oldKeys.length && ok; t++) {
-        const fileKey = fileKeys[t]!
+        const fileKey = fileKeys[p + t]!
         const oldKey = oldKeys[t]!
         if (single) ok = partial ? oldKey.length > 0 && fileKey.includes(oldKey) : fileKey === oldKey
         else if (t === 0 && partial) ok = fileKey.endsWith(oldKey) && oldKey.length > 0
@@ -174,6 +173,7 @@ export function findRegion(content: string, oldText: string): RegionResult {
       }
       if (!ok) continue
 
+      const window = pool.slice(p, p + oldIndex.length)
       const first = window[0]!
       const last = window[window.length - 1]!
       const firstLine = file.text[first]!
@@ -239,8 +239,8 @@ function similarRegion(file: Lines, old: readonly string[]): RegionResult {
 
   const oldKeys = oldLines.map(spaceKey)
   const fileKeys = pool.map(i => spaceKey(file.text[i]!))
-  const firstScores = fileKeys.map(line => similarity(oldKeys[0]!, line))
-  const lastScores = fileKeys.map(line => similarity(oldKeys[n - 1]!, line))
+  const firstScores = fileKeys.map(similarityTo(oldKeys[0]!))
+  const lastScores = n === 1 ? firstScores : fileKeys.map(similarityTo(oldKeys[n - 1]!))
 
   const scored: { p: number; score: number }[] = []
   for (let p = 0; p + n <= pool.length; p++) {

@@ -4,15 +4,13 @@
 // internal/continuation/irwkv.
 
 import {
-  BackendError,
-  readCompletionPayload,
   responseError,
   v1Root,
   type GenerateRequest,
   type GenerateResult,
   type Generator,
 } from './generator.ts'
-import { finishCompletion, readCompletionStream } from './stream.ts'
+import { readCompletionResponse } from './stream.ts'
 
 export interface IRWKVConfig {
   readonly baseURL: string
@@ -89,22 +87,7 @@ export class IRWKVClient implements Generator {
     })
     if (!response.ok) throw await responseError(response, this.config.apiKey)
     try {
-      if (logprobs) {
-        let completion: unknown
-        try {
-          completion = await response.json()
-        } catch {
-          throw new BackendError('non-streaming completion response is not JSON', 'PROVIDER_PROTOCOL_ERROR')
-        }
-        return finishCompletion(readCompletionPayload(completion), {
-          stops: request.stops,
-          maxTokens: request.maxTokens,
-          loopGuard: this.config.loopGuard ?? true,
-          ...onDelta ? { onDelta } : {},
-        })
-      }
-      if (response.body === null) throw new BackendError('streaming response has no body', 'PROVIDER_PROTOCOL_ERROR')
-      return await readCompletionStream(response.body, data => {
+      return await readCompletionResponse(response, logprobs, data => {
         const chunk = data as {
           choices?: { index?: number; text?: string; finish_reason?: string | null; stop_reason?: unknown }[]
           usage?: { prompt_tokens?: number; completion_tokens?: number } | null

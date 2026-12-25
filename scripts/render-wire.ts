@@ -50,7 +50,7 @@ import {
   type WireProfile,
 } from '../src/core/wire-profile.ts'
 import { worklistEntries } from '../src/core/worklist.ts'
-import { buildExcludedTools, resolveHistoryModeConfig } from '../src/session-setup.ts'
+import { resolveHistoryModeConfig } from '../src/session-setup.ts'
 import { countTokens } from '../src/tokenizer.ts'
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -146,11 +146,7 @@ export function renderWireRequest(
     worklistBackboneMaxTokens: profile.worklistBackboneMaxTokens,
     worklistHardCapTokens: profile.worklistHardCapTokens,
   })
-  const exclude = buildExcludedTools({
-    editMode: profile.editMode,
-    worklist: historyCfg.worklist,
-  })
-  const catalog = buildCatalog(req.tools ?? [], { mode: 'mapped', names: 'dsh', exclude })
+  const catalog = buildCatalog(req.tools ?? [], { mode: 'mapped', names: 'dsh' })
   const thinkSpec = THINKING_SPEC[profile.thinking]
   const reminder = thinkSpec.allowsThinkInReminder ? POST_TOOL_REMINDER_THINK : POST_TOOL_REMINDER
 
@@ -162,14 +158,12 @@ export function renderWireRequest(
       const head = req.systemHead !== undefined
         ? (req.filterDshSystem === true ? dshSystemSections(req.systemHead) : req.systemHead)
         : undefined
-      const worklistGuidance = historyCfg.worklist?.passive === true ? false : historyCfg.worklist?.systemGuidance
       sysBody = systemPrompt(
         catalog,
         profile.thinking,
         req.taskContract,
         head,
         req.dateLine,
-        worklistGuidance === undefined ? undefined : { worklistGuidance },
       )
     }
   }

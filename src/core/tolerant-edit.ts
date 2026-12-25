@@ -6,7 +6,6 @@ export {
   resolveTolerantEdit,
   similarity,
   toLF,
-  TOLERANT_EDIT_MODE,
   type MatchLevel,
   type RegionMatch,
   type RegionResult,

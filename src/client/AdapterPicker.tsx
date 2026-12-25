@@ -3,18 +3,14 @@
 // local file with its id suggested from the file name, delete with a
 // confirmation. The Host relays every call (see src/routes.ts).
 
-import { useEffect, useRef, useState } from 'react'
-import { isHttpUrl } from './url.ts'
+import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useState } from 'react'
+import { DeleteServerFile } from './fields.tsx'
+import { useServerFiles, type ServerConnection } from './useServerFiles.ts'
 
 const ROUTE = '/api/rwkv/adapters'
 /** Same as MAX_ADAPTER_UPLOAD_BYTES in the Host: the server's request-body cap. */
 const MAX_UPLOAD_BYTES = 512 << 20
-
-export interface AdapterConnection {
-  baseURL: string
-  apiKey?: string | undefined
-  headers?: Record<string, string> | undefined
-}
 
 interface ServerAdapter {
   id: string
@@ -23,27 +19,6 @@ interface ServerAdapter {
   version: string
 }
 
-function connectionHeader(connection: AdapterConnection): string {
-  const bytes = new TextEncoder().encode(JSON.stringify({
-    baseURL: connection.baseURL.trim(),
-    ...connection.apiKey ? { apiKey: connection.apiKey } : {},
-    ...connection.headers ? { headers: connection.headers } : {},
-  }))
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
-}
-
-async function failureOf(response: Response): Promise<string> {
-  try {
-    const body = await response.json() as { error?: string }
-    return body.error || `HTTP ${response.status}`
-  } catch {
-    return `HTTP ${response.status}`
-  }
-}
-
-/** MiSS / NoRA from the server manifest; anything else upper-cased. */
 function methodLabel(method: string): string {
   const value = method.trim().toLowerCase()
   if (value === 'miss') return 'MiSS'
@@ -68,99 +43,25 @@ export function suggestID(path: string): string {
 }
 
 export function AdapterPicker(props: {
-  connection: AdapterConnection
+  connection: ServerConnection
   value: string | undefined
   disabled: boolean
   onChange: (id: string | undefined) => void
 }) {
-  const { connection } = props
-  const ready = isHttpUrl(connection.baseURL)
-  const key = JSON.stringify(connection)
-  const [adapters, setAdapters] = useState<ServerAdapter[] | undefined>()
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const { ready, items: adapters, loading, error, setError, progress, deleting, setDeleting, fileInput, refresh, send, remove } =
+    useServerFiles<ServerAdapter>(props, ROUTE, 'adapters')
   const [pending, setPending] = useState<{ file: File; id: string } | undefined>()
   const [customInput, setCustomInput] = useState(false)
   const [customId, setCustomId] = useState('')
-  const [progress, setProgress] = useState<number | undefined>()
-  const [deleting, setDeleting] = useState<string | undefined>()
-  const fileInput = useRef<HTMLInputElement>(null)
-  const request = useRef(0)
-
-  const refresh = async () => {
-    if (!ready) return
-    const current = ++request.current
-    setLoading(true)
-    setError('')
-    try {
-      const response = await fetch(ROUTE, { headers: { 'x-rwkv-connection': connectionHeader(connection) }, credentials: 'same-origin' })
-      if (!response.ok) throw new Error(await failureOf(response))
-      const body = await response.json() as { adapters: ServerAdapter[] }
-      if (current === request.current) setAdapters(body.adapters)
-    } catch (cause) {
-      if (current === request.current) {
-        setAdapters(undefined)
-        setError(cause instanceof Error ? cause.message : String(cause))
-      }
-    } finally {
-      if (current === request.current) setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    setAdapters(undefined)
-    if (!ready) return
-    const timer = setTimeout(() => { void refresh() }, 400)
-    return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, ready])
-
   const upload = (file: File, id: string) => {
     if (file.size > MAX_UPLOAD_BYTES) {
       setError(`文件 ${(file.size / 1048576).toFixed(0)} MB，超过 ${MAX_UPLOAD_BYTES >> 20} MB 上限；请上传 adapter-final.pth，不要传完整训练 checkpoint`)
       return
     }
-    setError('')
-    setProgress(0)
-    const xhr = new XMLHttpRequest()
-    xhr.open('PUT', `${ROUTE}/${encodeURIComponent(id)}?name=${encodeURIComponent(file.name)}`)
-    xhr.setRequestHeader('x-rwkv-connection', connectionHeader(connection))
-    xhr.setRequestHeader('content-type', 'application/octet-stream')
-    xhr.upload.onprogress = event => {
-      if (event.lengthComputable) setProgress(Math.round((event.loaded * 100) / event.total))
-    }
-    xhr.onload = () => {
-      setProgress(undefined)
-      if (xhr.status >= 200 && xhr.status < 300) {
-        setPending(undefined)
-        props.onChange(id)
-        void refresh()
-      } else {
-        let message = `HTTP ${xhr.status}`
-        try { message = (JSON.parse(xhr.responseText) as { error?: string }).error || message } catch { /* keep the status */ }
-        setError(message)
-      }
-    }
-    xhr.onerror = () => {
-      setProgress(undefined)
-      setError('上传中断：连接被断开')
-    }
-    xhr.send(file)
-  }
-
-  const remove = async (id: string) => {
-    setDeleting(undefined)
-    setError('')
-    try {
-      const response = await fetch(`${ROUTE}/${encodeURIComponent(id)}`, {
-        method: 'DELETE', headers: { 'x-rwkv-connection': connectionHeader(connection) }, credentials: 'same-origin',
-      })
-      if (!response.ok) throw new Error(await failureOf(response))
-      if (props.value === id) props.onChange(undefined)
-      await refresh()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
+    send(file, `${ROUTE}/${encodeURIComponent(id)}?name=${encodeURIComponent(file.name)}`, () => {
+      setPending(undefined)
+      props.onChange(id)
+    })
   }
 
   const current = props.value?.trim() || ''
@@ -172,11 +73,11 @@ export function AdapterPicker(props: {
       <div className="rwkv-block-head">
         <span className="rwkv-label">Adapter</span>
         <span className="rwkv-actions">
-          <button type="button" className="rwkv-link" disabled={busy || !ready} onClick={() => { void refresh() }}>{loading ? '查询中…' : '刷新'}</button>
-          <button type="button" className="rwkv-link" disabled={props.disabled} onClick={() => setCustomInput(!customInput)}>
+          <Button size="sm" variant="ghost" disabled={busy || !ready} onClick={() => { void refresh() }}>{loading ? '查询中…' : '刷新'}</Button>
+          <Button size="sm" variant="ghost" disabled={props.disabled} onClick={() => setCustomInput(!customInput)}>
             {customInput ? '取消输入' : '手填 ID'}
-          </button>
-          <button type="button" className="rwkv-btn rwkv-secondary rwkv-small" disabled={busy || !ready} onClick={() => fileInput.current?.click()}>上传</button>
+          </Button>
+          <Button size="sm" variant="outline" disabled={busy || !ready} onClick={() => fileInput.current?.click()}>上传</Button>
         </span>
         <input
           ref={fileInput} type="file" accept=".pth" hidden
@@ -189,17 +90,14 @@ export function AdapterPicker(props: {
       </div>
       {customInput ? (
         <div className="rwkv-upload-row" style={{ marginBottom: 8 }}>
-          <input
-            className="rwkv-input"
+          <Input
             value={customId}
             spellCheck={false}
             placeholder="输入已有的 adapter ID"
             disabled={props.disabled}
             onChange={event => setCustomId(event.target.value)}
           />
-          <button
-            type="button"
-            className="rwkv-btn rwkv-primary rwkv-small"
+          <Button size="sm" variant="primary"
             disabled={!customId.trim()}
             onClick={() => {
               props.onChange(customId.trim() || undefined)
@@ -208,7 +106,7 @@ export function AdapterPicker(props: {
             }}
           >
             使用
-          </button>
+          </Button>
         </div>
       ) : null}
       <div className="rwkv-list">
@@ -225,14 +123,7 @@ export function AdapterPicker(props: {
               </span>
               {current === adapter.id ? <span className="rwkv-option-state">使用中</span> : null}
             </button>
-            {deleting === adapter.id ? (
-              <span className="rwkv-actions">
-                <button type="button" className="rwkv-link" onClick={() => setDeleting(undefined)}>取消</button>
-                <button type="button" className="rwkv-btn rwkv-secondary rwkv-small rwkv-danger" onClick={() => { void remove(adapter.id) }}>从服务器删除</button>
-              </span>
-            ) : (
-              <button type="button" className="rwkv-link" disabled={busy} onClick={() => setDeleting(adapter.id)}>删除</button>
-            )}
+            <DeleteServerFile id={adapter.id} busy={busy} deleting={deleting} setDeleting={setDeleting} remove={remove} />
           </div>
         ))}
         {missing ? (
@@ -242,7 +133,7 @@ export function AdapterPicker(props: {
               <span className="rwkv-error">未在服务器列表中（将直接按此 ID 请求）</span>
               <span className="rwkv-option-state">使用中</span>
             </span>
-            <button type="button" className="rwkv-link" disabled={props.disabled} onClick={() => props.onChange(undefined)}>清除</button>
+            <Button size="sm" variant="ghost" disabled={props.disabled} onClick={() => props.onChange(undefined)}>清除</Button>
           </div>
         ) : null}
       </div>
@@ -250,11 +141,11 @@ export function AdapterPicker(props: {
         <div className="rwkv-upload">
           <span className="rwkv-option-meta" title={pending.file.name}>{pending.file.name} · {(pending.file.size / 1048576).toFixed(1)} MB</span>
           <div className="rwkv-upload-row">
-            <input className="rwkv-input" value={pending.id} spellCheck={false} placeholder="adapter id" disabled={progress !== undefined} onChange={event => setPending({ ...pending, id: event.target.value })} />
-            <button type="button" className="rwkv-btn rwkv-primary rwkv-small" disabled={!pending.id.trim() || progress !== undefined} onClick={() => upload(pending.file, pending.id.trim())}>
+            <Input value={pending.id} spellCheck={false} placeholder="adapter id" disabled={progress !== undefined} onChange={event => setPending({ ...pending, id: event.target.value })} />
+            <Button size="sm" variant="primary" disabled={!pending.id.trim() || progress !== undefined} onClick={() => upload(pending.file, pending.id.trim())}>
               {progress === undefined ? '上传' : `${progress}%`}
-            </button>
-            <button type="button" className="rwkv-link" disabled={progress !== undefined} onClick={() => setPending(undefined)}>取消</button>
+            </Button>
+            <Button size="sm" variant="ghost" disabled={progress !== undefined} onClick={() => setPending(undefined)}>取消</Button>
           </div>
         </div>
       ) : null}

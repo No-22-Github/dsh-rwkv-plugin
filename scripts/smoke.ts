@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { Generator } from '../src/backend/generator.ts'
+import { OpenAIChatClient } from '../src/backend/openai.ts'
 import { IRWKVClient } from '../src/backend/irwkv.ts'
 import { LightningClient } from '../src/backend/lightning.ts'
 import { decideStep, DEFAULT_HARNESS } from '../src/core/agent.ts'
@@ -30,7 +31,7 @@ const { positionals, values } = parseArgs({
 })
 const [backend, baseURL, model] = positionals
 if (!backend || !baseURL || !model) {
-  console.error('usage: node scripts/smoke.ts <irwkv|lightning> <baseURL> <model> [--state id] [--adapter id] [--task text] [--off] [--no-empty-think]')
+  console.error('usage: node scripts/smoke.ts <irwkv|lightning|openai> <baseURL> <model> [--state id] [--adapter id] [--task text] [--off] [--no-empty-think]')
   process.exit(2)
 }
 
@@ -77,8 +78,9 @@ function runDshTool(name: string, args: Args): { ok: boolean; text: string } {
   }
 }
 
-const generator: Generator = backend === 'irwkv'
-  ? new IRWKVClient({ baseURL, model })
+const generator: Generator = backend === 'openai'
+  ? new OpenAIChatClient({ baseURL, model })
+  : backend === 'irwkv' ? new IRWKVClient({ baseURL, model })
   : new LightningClient({
       baseURL,
       model,

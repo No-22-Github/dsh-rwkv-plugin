@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { countWireBlockTokens, liveWire } from '../src/live-wire.ts'
 import { handleTraceRoute } from '../src/routes.ts'
 import { allSessions, argumentChanges, clipArguments, deleteTrace, exportTask, TraceLocation, joinGeneration, listSessions, MemoryTraces, sessionRecords, traceStats, transcriptWithThinks, type TraceRecord } from '../src/traces.ts'
 
@@ -124,4 +125,18 @@ test('session traces sit next to the DSH session log; delete removes only the RW
   assert.equal(existsSync(join(sessionDir, 'session.v4.jsonl.zstd')), true)
   assert.equal(memory.get('session-1'), undefined)
   assert.equal(deleteTrace(location, 'session-1', memory), false)
+})
+
+test('live wire counts changed, reordered and folded blocks exactly on successive updates', () => {
+  const session = 'wire-blocks'
+  const blocks = ['System: rules', 'User: 读 a.txt', 'Assistant: 🙂', 'User: second']
+  for (const order of [[0, 1, 2], [0, 3, 1, 2], [0, 1, 1, 2], []]) {
+    const prompt = order.map(i => blocks[i]).join('\n\n')
+    const fullPrompt = prompt.replace('读 a.txt', '读 b.txt 和 c.txt')
+    liveWire.start(session, { stage: 'decision', model: 'test', prompt, fullPrompt, promptTokens: 0 })
+    const snapshot = liveWire.get(session)!
+    assert.deepEqual(snapshot.blockTokens, countWireBlockTokens(prompt))
+    assert.deepEqual(snapshot.fullBlockTokens, countWireBlockTokens(fullPrompt))
+    assert.notEqual(snapshot.blockTokens, snapshot.fullBlockTokens)
+  }
 })

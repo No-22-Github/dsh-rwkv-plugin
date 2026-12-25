@@ -22,11 +22,8 @@ export interface TraceRecord {
   readonly generations?: number
   readonly outputRepairs?: boolean
   readonly guards?: boolean
-  /** Card records only: the history range this handoff card replaced. */
-  readonly relay?: { readonly from: number; readonly to: number; readonly turn: number; readonly fallback: boolean; readonly card: string }
-  /** Decision records in worklist mode: token budget state and active checkpoint index. */
-  readonly worklist?: { readonly promptTokens: number; readonly budgetTokens: number; readonly checkpointAt?: number; readonly nudged: boolean }
-  /** Context fold triggered on this step (auto-fold in-place mask, stage archive, prior-turn, or relay). */
+  readonly worklist?: { readonly promptTokens: number; readonly budgetTokens: number }
+  /** Context fold triggered on this step (auto-fold in-place mask, stage archive, or prior-turn). */
   readonly fold?: { readonly kind: string; readonly beforeTokens: number; readonly afterTokens: number; readonly foldedTools: number }
 }
 
