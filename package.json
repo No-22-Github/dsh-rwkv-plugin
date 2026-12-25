@@ -60,12 +60,11 @@
     "@deepseek-ai/dsh-session": "*",
     "@deepseek-ai/dsh-session-store": "*",
     "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-tool-subagent": "*",
     "@deepseek-ai/schemastery": "*"
   },
   "exports": {
     ".": "./lib/index.js",
-    "./line-edit": "./lib/line-edit.js",
-    "./todo": "./lib/todo.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },

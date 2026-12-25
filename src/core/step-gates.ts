@@ -17,7 +17,6 @@ import {
 } from './policy.ts'
 import { recordToolCall, toolResponse, type Entry } from './prompt.ts'
 import type { ThinkStreamMode } from './thinking.ts'
-import { isWorklistTool } from './todo-state.ts'
 import {
   coerceArguments,
   normalizeArguments,
@@ -270,82 +269,38 @@ export function gateToolCall(
   const { args, repairs } = config.outputRepairs ? repairArguments(tool, action.args, resolved.aliased) : { args: action.args, repairs: [] }
   if (!config.guards) return { type: 'run', tool, args, repairs }
   const mode: DuplicateGateMode = config.duplicateGateMode ?? 'epoch'
+  const blocked = (msg: string, reminder = msg): Gate => ({
+    type: 'rejected',
+    reason: 'blocked',
+    receipt: [
+      { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
+      { role: 'user', text: toolResponse(tool.name, false, msg) },
+      { role: 'user', text: reminder },
+    ],
+  })
   if (mode === 'off') {
-    // Allow repeated calls without epoch/adjacent blocking; failure and worklist caps below still apply.
-  } else if (mode === 'adjacent') {
+    // Failure caps below still apply.
+  } else if (mode === 'adjacent' || mode === 'bounded') {
+    const bounded = mode === 'bounded'
     if (isNoopEditCall(tool.dshName, args)) {
-      return {
-        type: 'rejected',
-        reason: 'blocked',
-        receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
-          { role: 'user', text: toolResponse(tool.name, false, NOOP_EDIT_REMINDER) },
-          { role: 'user', text: NOOP_EDIT_REMINDER },
-        ],
-      }
-    }
-    const key = callKey(tool.name, args)
-    if (key !== '' && key === state.lastCallKey) {
-      const msg = state.lastCallOk ? duplicateRetryReminder(tools) : DUPLICATE_FAILED_RETRY_REMINDER
-      return {
-        type: 'rejected',
-        reason: 'blocked',
-        receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
-          { role: 'user', text: toolResponse(tool.name, false, msg) },
-          { role: 'user', text: msg },
-        ],
-      }
-    }
-  } else if (mode === 'bounded') {
-    if (isNoopEditCall(tool.dshName, args)) {
-      const noopKey = callKey(tool.name, args)
-      if ((state.epochKeyCounts.get(noopKey) ?? 0) >= 1 || duplicateRetryUsed) {
+      if (bounded && ((state.epochKeyCounts.get(callKey(tool.name, args)) ?? 0) >= 1 || duplicateRetryUsed)) {
         return { type: 'closeout', reminder: NOOP_EDIT_REMINDER }
       }
-      return {
-        type: 'rejected',
-        reason: 'blocked',
-        receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
-          { role: 'user', text: toolResponse(tool.name, false, NOOP_EDIT_REMINDER) },
-          { role: 'user', text: NOOP_EDIT_REMINDER },
-        ],
-      }
+      return blocked(NOOP_EDIT_REMINDER)
     }
     const key = callKey(tool.name, args)
-    const seen = key === '' ? 0 : (state.epochKeyCounts.get(key) ?? 0)
+    const seen = bounded && key !== '' ? state.epochKeyCounts.get(key) ?? 0 : 0
     if (seen >= 2) {
       return { type: 'closeout', reminder: state.successfulCalls > 0 ? DUPLICATE_ANSWER_REMINDER : DUPLICATE_FAILED_REMINDER }
     }
     if (key !== '' && key === state.lastCallKey) {
-      const msg = state.lastCallOk ? duplicateRetryReminder(tools) : DUPLICATE_FAILED_RETRY_REMINDER
-      return {
-        type: 'rejected',
-        reason: 'blocked',
-        receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
-          { role: 'user', text: toolResponse(tool.name, false, msg) },
-          { role: 'user', text: msg },
-        ],
-      }
+      return blocked(state.lastCallOk ? duplicateRetryReminder(tools) : DUPLICATE_FAILED_RETRY_REMINDER)
     }
     if (seen === 1) {
       const msg = state.successKeys.has(key) ? duplicateRetryReminder(tools) : DUPLICATE_FAILED_RETRY_REMINDER
-      if (!duplicateRetryUsed) {
-        return { type: 'duplicate-retry', receipt: [{ role: 'user', text: msg }] }
-      }
-      return {
-        type: 'rejected',
-        reason: 'blocked',
-        receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
-          { role: 'user', text: toolResponse(tool.name, false, msg) },
-          { role: 'user', text: msg },
-        ],
-      }
+      return duplicateRetryUsed ? blocked(msg) : { type: 'duplicate-retry', receipt: [{ role: 'user', text: msg }] }
     }
-    if (tool.dshName === 'edit' || tool.dshName === 'edit_lines') {
+    if (bounded && tool.dshName === 'edit') {
       const file = targetFileSuffix(tool.dshName, args)
       if (file !== '') {
         let failedEdits = 0
@@ -379,30 +334,10 @@ export function gateToolCall(
       return { type: 'closeout', reminder: state.successfulCalls > 0 ? DUPLICATE_ANSWER_REMINDER : DUPLICATE_FAILED_REMINDER }
     }
   }
-  const boundedEditCovered = mode === 'bounded' && (tool.dshName === 'edit' || tool.dshName === 'edit_lines')
+  const boundedEditCovered = mode === 'bounded' && tool.dshName === 'edit'
   if (!boundedEditCovered && tool.name === state.consecutiveFailedTool && state.consecutiveFailures >= config.maxConsecutiveFailures) {
     const error = `tool "${tool.name}" blocked after ${state.consecutiveFailures} consecutive failures; choose a different tool or answer`
-    return {
-      type: 'rejected',
-      reason: 'blocked',
-      receipt: [
-        { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
-        { role: 'user', text: toolResponse(tool.name, false, error) },
-        { role: 'user', text: toolFailureReminder(tool.name, error, true, tools) },
-      ],
-    }
-  }
-  if (isWorklistTool(tool.dshName) && state.consecutiveWorklistCalls >= 2) {
-    const error = 'work list already updated twice in a row; execute a workspace tool call or answer directly'
-    return {
-      type: 'rejected',
-      reason: 'blocked',
-      receipt: [
-        { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
-        { role: 'user', text: toolResponse(tool.name, false, error) },
-        { role: 'user', text: toolFailureReminder(tool.name, error, true, tools) },
-      ],
-    }
+    return blocked(error, toolFailureReminder(tool.name, error, true, tools))
   }
   return { type: 'run', tool, args, repairs }
 }

@@ -4,19 +4,16 @@
 // server already has, "use" one or the zero state, upload a local .pth,
 // delete with a confirmation.
 
-import { useEffect, useRef, useState } from 'react'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useEffect, useState } from 'react'
+import { DeleteServerFile } from './fields.tsx'
 import { isHttpUrl } from './url.ts'
+import { connectionHeader, failureOf, useServerFiles, type ServerConnection } from './useServerFiles.ts'
 
 export { normalizeBaseURL } from './url.ts'
 
 const MODEL_ROUTE = '/api/rwkv/models'
 const STATE_ROUTE = '/api/rwkv/states'
-
-export interface ServerConnection {
-  baseURL: string
-  apiKey?: string | undefined
-  headers?: Record<string, string> | undefined
-}
 
 interface ServerState {
   state_id: string
@@ -26,26 +23,6 @@ interface ServerState {
   heads?: number
   head_size?: number
   uploaded_at?: string
-}
-
-function connectionHeader(connection: ServerConnection): string {
-  const bytes = new TextEncoder().encode(JSON.stringify({
-    baseURL: connection.baseURL.trim(),
-    ...connection.apiKey ? { apiKey: connection.apiKey } : {},
-    ...connection.headers ? { headers: connection.headers } : {},
-  }))
-  let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
-}
-
-async function failureOf(response: Response): Promise<string> {
-  try {
-    const body = await response.json() as { error?: string }
-    return body.error || `HTTP ${response.status}`
-  } catch {
-    return `HTTP ${response.status}`
-  }
 }
 
 /**
@@ -102,90 +79,15 @@ export function StatePicker(props: {
   disabled: boolean
   onChange: (id: string | undefined) => void
 }) {
-  const { connection } = props
-  const ready = isHttpUrl(connection.baseURL)
-  const key = JSON.stringify(connection)
-  const [states, setStates] = useState<ServerState[] | undefined>()
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [progress, setProgress] = useState<number | undefined>()
-  const [deleting, setDeleting] = useState<string | undefined>()
-  const fileInput = useRef<HTMLInputElement>(null)
-  const request = useRef(0)
-
-  const refresh = async () => {
-    if (!ready) return
-    const current = ++request.current
-    setLoading(true)
-    setError('')
-    try {
-      const response = await fetch(STATE_ROUTE, { headers: { 'x-rwkv-connection': connectionHeader(connection) }, credentials: 'same-origin' })
-      if (!response.ok) throw new Error(await failureOf(response))
-      const body = await response.json() as { states: ServerState[] }
-      if (current === request.current) setStates(body.states)
-    } catch (cause) {
-      if (current === request.current) {
-        setStates(undefined)
-        setError(cause instanceof Error ? cause.message : String(cause))
-      }
-    } finally {
-      if (current === request.current) setLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    setStates(undefined)
-    if (!ready) return
-    const timer = setTimeout(() => { void refresh() }, 400)
-    return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, ready])
-
-  // The server names the state (file stem + UUID); the new id is selected right away.
+  const { ready, items: states, loading, error, progress, deleting, setDeleting, fileInput, refresh, send, remove } =
+    useServerFiles<ServerState>(props, STATE_ROUTE, 'states')
   const upload = (file: File) => {
-    setError('')
-    setProgress(0)
-    const xhr = new XMLHttpRequest()
-    xhr.open('PUT', `${STATE_ROUTE}?name=${encodeURIComponent(file.name)}`)
-    xhr.setRequestHeader('x-rwkv-connection', connectionHeader(connection))
-    xhr.setRequestHeader('content-type', 'application/octet-stream')
-    xhr.upload.onprogress = event => {
-      if (event.lengthComputable) setProgress(Math.round((event.loaded * 100) / event.total))
-    }
-    xhr.onload = () => {
-      setProgress(undefined)
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const body = JSON.parse(xhr.responseText) as { state: ServerState }
-          props.onChange(body.state.state_id)
-        } catch { /* the list below still shows it */ }
-        void refresh()
-      } else {
-        let message = `HTTP ${xhr.status}`
-        try { message = (JSON.parse(xhr.responseText) as { error?: string }).error || message } catch { /* keep the status */ }
-        setError(message)
-      }
-    }
-    xhr.onerror = () => {
-      setProgress(undefined)
-      setError('上传中断：连接被断开')
-    }
-    xhr.send(file)
-  }
-
-  const remove = async (id: string) => {
-    setDeleting(undefined)
-    setError('')
-    try {
-      const response = await fetch(`${STATE_ROUTE}/${encodeURIComponent(id)}`, {
-        method: 'DELETE', headers: { 'x-rwkv-connection': connectionHeader(connection) }, credentials: 'same-origin',
-      })
-      if (!response.ok) throw new Error(await failureOf(response))
-      if (props.value === id) props.onChange(undefined)
-      await refresh()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
+    send(file, `${STATE_ROUTE}?name=${encodeURIComponent(file.name)}`, text => {
+      try {
+        const body = JSON.parse(text) as { state: ServerState }
+        props.onChange(body.state.state_id)
+      } catch { /* refresh still lists the uploaded state */ }
+    })
   }
 
   const current = props.value?.trim() || ''
@@ -197,10 +99,10 @@ export function StatePicker(props: {
       <div className="rwkv-block-head">
         <span className="rwkv-label">State</span>
         <span className="rwkv-actions">
-          <button type="button" className="rwkv-link" disabled={busy || !ready} onClick={() => { void refresh() }}>{loading ? '刷新中…' : '刷新'}</button>
-          <button type="button" className="rwkv-btn rwkv-secondary rwkv-small" disabled={busy || !ready} onClick={() => fileInput.current?.click()}>
+          <Button size="sm" variant="ghost" disabled={busy || !ready} onClick={() => { void refresh() }}>{loading ? '刷新中…' : '刷新'}</Button>
+          <Button size="sm" variant="outline" disabled={busy || !ready} onClick={() => fileInput.current?.click()}>
             {progress === undefined ? '上传' : `${progress}%`}
-          </button>
+          </Button>
         </span>
         <input
           ref={fileInput} type="file" accept=".pth" hidden
@@ -223,14 +125,7 @@ export function StatePicker(props: {
               <span className="rwkv-option-meta">{stateMeta(state)}</span>
               {current === state.state_id ? <span className="rwkv-option-state">使用中</span> : null}
             </button>
-            {deleting === state.state_id ? (
-              <span className="rwkv-actions">
-                <button type="button" className="rwkv-link" onClick={() => setDeleting(undefined)}>取消</button>
-                <button type="button" className="rwkv-btn rwkv-secondary rwkv-small rwkv-danger" onClick={() => { void remove(state.state_id) }}>从服务器删除</button>
-              </span>
-            ) : (
-              <button type="button" className="rwkv-link" disabled={busy} onClick={() => setDeleting(state.state_id)}>删除</button>
-            )}
+            <DeleteServerFile id={state.state_id} busy={busy} deleting={deleting} setDeleting={setDeleting} remove={remove} />
           </div>
         ))}
         {missing ? (

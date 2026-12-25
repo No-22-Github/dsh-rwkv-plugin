@@ -44,12 +44,7 @@ function makeLines(prefix: string, lines: number): string {
 test('auto-fold v2 defaults: resolveHistoryModeConfig sets 22500->15000, prior<=3500, keep=3, exempt=250, hardCap=23500, in-place & immediate', () => {
   const resolved = resolveHistoryModeConfig({ historyMode: 'auto-fold' })
   assert.deepEqual(resolved.worklist, {
-    passive: true,
-    systemGuidance: false,
-    immediatePriorFold: true,
-    inPlaceMask: true,
     backboneMaxTokens: 3500,
-    minFoldTokens: 0,
     budgetTokens: 22500,
     epochTargetTokens: 15000,
     keepRecentPairs: 3,
@@ -466,7 +461,7 @@ test('web_fetch readable spill naming + fold & Stage Archive inline saved-output
   const masked = maskResultInPlace(call, result, 1200)
   assert.ok(masked.text.includes('full output saved at: /tmp/dsh-spill/pep-0634.txt]'))
   const archiveNote = formatStageArchiveNote(
-    [{ callIndex: 0, resultIndex: 1, name: 'web_fetch', ok: true, notedUpdate: false }],
+    [{ callIndex: 0, resultIndex: 1, name: 'web_fetch', ok: true }],
     [call, result],
     '/app',
   )
@@ -637,9 +632,6 @@ test('auto-fold v2 pinUneditedRead and hardCap pre-archive in-place masking pres
     systemTokens: 900,
     historyEmptyThink: true,
     cwd: '/app',
-    passive: true,
-    immediatePriorFold: true,
-    inPlaceMask: true,
     budgetTokens: 7000,
     epochTargetTokens: 5000,
     hardCapTokens: 7500,
@@ -674,9 +666,6 @@ test('auto-fold v2 P1 regressions: already-masked recent read does not trigger P
     systemTokens: 900,
     historyEmptyThink: true,
     cwd: '/app',
-    passive: true,
-    immediatePriorFold: true,
-    inPlaceMask: true,
     budgetTokens: 5200,
     epochTargetTokens: 4000,
     hardCapTokens: 5800,
@@ -711,9 +700,6 @@ test('auto-fold v2 P1 regressions: already-masked recent read does not trigger P
   const noCwdFold = foldWorklist(noCwdHistory, {
     systemTokens: 900,
     historyEmptyThink: true,
-    passive: true,
-    immediatePriorFold: true,
-    inPlaceMask: true,
     budgetTokens: 4200,
     epochTargetTokens: 3200,
     hardCapTokens: 6000,
@@ -787,4 +773,41 @@ test('auto-fold v2 token accounting stays within 25 tokens across postToolRemind
   assert.equal(unsetFold.promptTokens, measured.current_turn!.foldTok)
   assert.ok(measured.none!.trueTok < measured.failure_only!.trueTok, 'none removes failure reminders vs failure_only')
   assert.ok(measured.failure_only!.trueTok < measured.current_turn!.trueTok, 'failure_only removes ok reminders vs current_turn')
+})
+
+test('historyEmptyThink defaults to true; explicit false keeps unfolded reasoning and collapses blank lines', async () => {
+  const tools = buildCatalog(offeredTools, { mode: 'mapped', names: 'dsh' })
+  const history: HistoryItem[] = [
+    { kind: 'user', text: 'Inspect and edit a.ts.' },
+    { kind: 'call', id: 'c1', name: 'read', args: { file_path: 'a.ts' }, reasoning: 'First paragraph.\n\nSecond paragraph.' },
+    { kind: 'result', id: 'c1', name: 'read', ok: true, text: '1: const x = 1' },
+  ]
+  const genEmpty = new ScriptedGenerator(['>Now answer.</think>x is 1.'])
+  await decideStep({ history, tools, config: DEFAULT_HARNESS, generator: genEmpty })
+  assert.equal(DEFAULT_HARNESS.historyEmptyThink, true)
+  assert.match(genEmpty.prompts[0]!, /Assistant: <think><\/think><tool_call>/)
+
+  const genFull = new ScriptedGenerator(['>Now answer.</think>x is 1.'])
+  await decideStep({ history, tools, config: { ...DEFAULT_HARNESS, historyEmptyThink: false }, generator: genFull })
+  assert.match(genFull.prompts[0]!, /Assistant: <think>First paragraph\.\nSecond paragraph\.<\/think><tool_call>/)
+})
+
+test('full history keeps reasoning and calls without fold metadata or a forced answer reminder', async () => {
+  const cfg = resolveHistoryModeConfig({ historyMode: 'full', worklistBudgetTokens: 1 })
+  assert.deepEqual(cfg, {})
+  const tools = buildCatalog(offeredTools, { mode: 'mapped', names: 'dsh' })
+  const history: HistoryItem[] = [{ kind: 'user', text: 'Read the file.' }]
+  for (const id of ['a', 'b']) {
+    history.push({ kind: 'call', name: 'read', id, args: { file_path: id } },
+      { kind: 'result', name: 'read', id, ok: true, text: 'original result ' + id })
+  }
+  const state = analyzeTurn(history, { duplicateFrom: 3 })
+  assert.equal(state.steps, 2)
+  assert.equal(state.successKeys.size, 1)
+  const generator = new ScriptedGenerator(['>Done.</think>Answered.'])
+  const step = await decideStep({ history, tools, config: { ...DEFAULT_HARNESS, ...cfg, maxSteps: 2 }, generator })
+  assert.equal(step.decision.type, 'final')
+  assert.equal(step.foldEvent, undefined)
+  assert.match(generator.prompts[0]!, /original result a/)
+  assert.doesNotMatch(generator.prompts[0]!, /Call another tool only for a specific missing fact/)
 })

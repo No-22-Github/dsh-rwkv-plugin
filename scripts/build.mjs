@@ -6,7 +6,7 @@
 //   lib/client.js  Browser half in the lazy-CJS factory format the DSH client
 //                  module system loads:
 //                  window.__ModuleLoader__.load({ id, factory: (require) => { ...; return module.exports } })
-//                  Only react is shared from the page's module table.
+//                  Use the page’s React instance and native controls.
 // esbuild comes from the DSH checkout (DSH_ROOT, default ../deepseek-harness)
 // or from this package's own devDependencies.
 
@@ -40,11 +40,8 @@ const only = process.argv[2]
 
 if (only !== 'client') {
   await esbuild.build({
-    // index: the provider; line-edit / todo: tool plugins (mounted separately).
     entryPoints: {
       index: join(root, 'src/index.ts'),
-      'line-edit': join(root, 'src/line-edit.ts'),
-      todo: join(root, 'src/todo.ts'),
     },
     outdir: join(root, 'lib'),
     bundle: true,
@@ -67,7 +64,7 @@ if (only !== 'host') {
     platform: 'browser',
     target: 'es2022',
     jsx: 'automatic',
-    external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/cordis'],
+    external: ['@deepseek-ai/dsh-client-ui-primitives/client', 'react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/cordis'],
     sourcemap: 'linked',
     legalComments: 'none',
     banner: { js: `window.__ModuleLoader__.load({ id: ${JSON.stringify(name)}, factory: (require) => {\nvar module = { exports: {} }; var exports = module.exports;` },

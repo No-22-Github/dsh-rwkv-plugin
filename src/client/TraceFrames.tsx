@@ -11,13 +11,11 @@ import {
   foldDetailText,
   foldKindLabel,
   formatTokens,
-  isCard,
   isGeneration,
   OUTCOME_LABEL,
   REPAIR_LABEL,
   touched,
   type ArgumentChange,
-  type ContextFoldTrace,
   type TraceRecord,
 } from './traces-api.ts'
 
@@ -77,9 +75,6 @@ function HandedLine(props: { record: TraceRecord }) {
 
 /** Short tag per outcome, like the native role tags. */
 const OUTCOME_TAG: Record<string, string> = {
-  'card': '写卡',
-  'card-empty': '空卡',
-  'card-failed': '卡失败',
   'run': '调用',
   'final': '作答',
   're-ask': '重问',
@@ -114,48 +109,8 @@ function thinkOf(output: string): string {
   return text.slice(text.indexOf('>') + 1, end < 0 ? undefined : end).trim()
 }
 
-/** The cut a handoff card or stateful worklist checkpoint makes on THIS step. */
-function CutNote(props: { record: TraceRecord; worklistFold?: { fromTokens?: number; toTokens: number } | undefined }) {
-  const relay = props.record.relay
-  const wl = props.record.worklist
-  const fold = props.worklistFold
-  return (
-    <>
-      {relay !== undefined ? (
-        <span className="rl-cut" title={`第 ${relay.from}–${relay.to - 1} 条历史（用户第 ${relay.turn} 轮，共 ${relay.to - relay.from} 条）被这张卡替换；此前的调用与结果不再逐条可见`}>
-          ✂ 压缩 {relay.to - relay.from} 条历史 · 第 {relay.turn} 轮
-        </span>
-      ) : null}
-      {fold !== undefined ? (
-        <span
-          className="rl-cut"
-          title={`上一步写入工单 note 后，本步折叠了早期探索输出（提示词 ${fold.fromTokens !== undefined ? `${fold.fromTokens} → ` : ''}${fold.toTokens} token）`}
-        >
-          ✂ 本步折叠 · {fold.fromTokens !== undefined ? `${fold.fromTokens}→${fold.toTokens}` : fold.toTokens} tok
-        </span>
-      ) : null}
-      {wl !== undefined && wl.nudged ? (
-        <span className="rl-chip rl-chip-warn" title={`当前提示词 ${wl.promptTokens} token 超过工单预算 ${wl.budgetTokens} token，已追加不撤回预算提醒`}>
-          预算提醒
-        </span>
-      ) : null}
-    </>
-  )
-}
-
 /** One-line preview: the call as name + arguments, else the answer text. */
 function Preview(props: { record: TraceRecord }) {
-  if (props.record.stage === 'card') {
-    // Records written before the relay field existed carry only the raw output.
-    const card = props.record.relay?.card ?? afterThink(props.record.output ?? '')
-    const fallback = props.record.relay?.fallback === true || props.record.outcome === 'card-empty'
-    return (
-      <span className="rl-text">
-        {fallback ? <span className="rl-chip rl-chip-warn">自动摘要</span> : null}
-        {card.replace(/\s+/g, ' ').slice(0, 220) || '（空卡）'}
-      </span>
-    )
-  }
   const output = props.record.output ?? ''
   const action = afterThink(output)
   const call = /<tool_calls?>\s*([\s\S]*)/.exec(action)
@@ -189,7 +144,6 @@ interface Row {
   readonly request: number
   readonly generation: number
   readonly first: boolean
-  readonly worklistFold?: { readonly fromTokens?: number; readonly toTokens: number } | undefined
 }
 
 function time(at: string | undefined): string {
@@ -232,7 +186,7 @@ function Inspector(props: { session: string; row: Row; step: TraceRecord | undef
     <aside className="rl-inspector" aria-label="生成详情">
       <div className="rl-inspector-head">
         <span className={`rl-tag rl-tone-${tone}`}>{OUTCOME_TAG[record.outcome ?? ''] ?? '生成'}</span>
-        <span className="rl-inspector-title">请求 {row.request} · 第 {row.generation} 次生成{record.stage === 'answer' ? ' · 收尾阶段' : record.stage === 'card' ? ' · 写交接卡' : ''}</span>
+        <span className="rl-inspector-title">请求 {row.request} · 第 {row.generation} 次生成{record.stage === 'answer' ? ' · 收尾阶段' : ''}</span>
         <button type="button" className="rl-icon" aria-label="关闭" onClick={props.onClose}>×</button>
       </div>
       <div className="rl-tabs" role="tablist">
@@ -264,12 +218,6 @@ function Inspector(props: { session: string; row: Row; step: TraceRecord | undef
               {record.worklist ? (
                 <KeyValue label="上下文预算">
                   提示词 {record.worklist.promptTokens.toLocaleString()} / {record.worklist.budgetTokens.toLocaleString()} token
-                  {row.worklistFold !== undefined
-                    ? ` · 本步刚执行折叠（${row.worklistFold.fromTokens !== undefined ? `${row.worklistFold.fromTokens} → ` : ''}${row.worklistFold.toTokens} token，检查点 #${record.worklist.checkpointAt}）`
-                    : record.worklist.checkpointAt !== undefined
-                      ? ` · 沿用已折叠窗口（检查点 #${record.worklist.checkpointAt}）`
-                      : ''}
-                  {record.worklist.nudged ? ' · 本步触发不撤回预算提醒' : ''}
                 </KeyValue>
               ) : record.promptTokens !== undefined ? (
                 <KeyValue label="上下文长度">{record.promptTokens.toLocaleString()} RWKV token</KeyValue>
@@ -287,19 +235,6 @@ function Inspector(props: { session: string; row: Row; step: TraceRecord | undef
               <>
                 <div className="rl-section-title">思考</div>
                 <div className="rl-prose">{think}</div>
-              </>
-            ) : null}
-            {record.stage === 'card' && record.relay !== undefined ? (
-              <>
-                <div className="rl-section-title">这一步切掉了什么</div>
-                <div className="rl-kv">
-                  <KeyValue label="覆盖范围">第 {record.relay.from}–{record.relay.to - 1} 条历史（共 {record.relay.to - record.relay.from} 条）</KeyValue>
-                  <KeyValue label="所属轮次">用户第 {record.relay.turn} 轮</KeyValue>
-                  <KeyValue label="卡片来源">{record.relay.fallback ? '自动摘要（模型没写出可用的卡）' : '模型自己写的'}</KeyValue>
-                </div>
-                <div className="rl-section-title">写进上下文的卡片</div>
-                <pre className="rl-pre">{record.relay.card || '（空卡）'}</pre>
-                <p className="rwkv-hint">这张卡会替换上面那些历史；此后的请求只能看到卡片，看不到被压缩的调用与结果原文。</p>
               </>
             ) : null}
             <div className="rl-section-title">模型写的动作</div>
@@ -331,27 +266,12 @@ function CtxBadge(props: { tokens: number | undefined }) {
   )
 }
 
-function foldForRow(row: Row): ContextFoldTrace | undefined {
-  if (row.record.fold !== undefined) return row.record.fold
-  if (row.worklistFold !== undefined) {
-    return {
-      kind: 'worklist',
-      beforeTokens: row.worklistFold.fromTokens ?? row.worklistFold.toTokens,
-      afterTokens: row.worklistFold.toTokens,
-      foldedTools: 0,
-    }
-  }
-  return undefined
-}
-
 export function TraceFrames(props: { session: string; records: readonly TraceRecord[]; onlyTouched: boolean; showSide: boolean }) {
   const [selected, setSelected] = useState<number | undefined>()
   const rows: Row[] = []
   const steps = new Map<number, TraceRecord>()
   let request = 1
   let generation = 0
-  let lastCheckpointAt: number | undefined
-  let lastPromptTokens: number | undefined
   props.records.forEach((record, index) => {
     if (!props.showSide && record.purpose !== undefined) return
     if (record.stage === 'step') {
@@ -361,23 +281,9 @@ export function TraceFrames(props: { session: string; records: readonly TraceRec
       generation = 0
       return
     }
-    // A handoff card is its own generation: it runs before the decision of the
-    // same request and is the reason that decision sees less history.
-    if (!isGeneration(record) && !isCard(record)) return
+    if (!isGeneration(record)) return
     generation++
-    let worklistFold: { fromTokens?: number; toTokens: number } | undefined
-    if (record.purpose === undefined && generation === 1 && record.worklist !== undefined) {
-      const cp = record.worklist.checkpointAt
-      if (cp !== undefined && cp !== lastCheckpointAt) {
-        worklistFold = {
-          ...(lastPromptTokens !== undefined ? { fromTokens: lastPromptTokens } : {}),
-          toTokens: record.worklist.promptTokens,
-        }
-      }
-      lastCheckpointAt = cp
-      lastPromptTokens = record.worklist.promptTokens
-    }
-    rows.push({ index, record, request, generation, first: generation === 1, worklistFold })
+    rows.push({ index, record, request, generation, first: generation === 1 })
   })
   const visible = props.onlyTouched ? rows.filter(row => row.record.stage !== 'step' && touched(row.record)) : rows
   const current = rows.find(row => row.index === selected)
@@ -402,7 +308,7 @@ export function TraceFrames(props: { session: string; records: readonly TraceRec
             const tone = toneOf(row.record)
             const repairs = row.record.repairs ?? []
             const ctxTokens = row.record.promptTokens ?? row.record.worklist?.promptTokens
-            const fold = !props.onlyTouched ? foldForRow(row) : undefined
+            const fold = !props.onlyTouched ? row.record.fold : undefined
             const out = []
             if (fold !== undefined) {
               out.push(
@@ -442,7 +348,6 @@ export function TraceFrames(props: { session: string; records: readonly TraceRec
                 <td className="rl-content">
                   <span className="rl-content-inner">
                     {row.record.stage === 'answer' ? <span className="rl-chip rl-chip-muted">收尾阶段</span> : null}
-                    <CutNote record={row.record} worklistFold={row.record.fold === undefined ? row.worklistFold : undefined} />
                     {row.record.finish === 'length' ? <span className="rl-chip rl-chip-warn">写满上限</span> : null}
                     <Preview record={row.record} />
                     {repairs.map(repair => <span key={repair} className="rl-chip rl-chip-warn" title={repair}>{REPAIR_LABEL[repair] ?? repair}</span>)}

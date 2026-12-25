@@ -4,7 +4,6 @@
 
 import type { EditMode } from '../core/defaults.ts'
 import { usesTolerantEditHook } from '../core/edit-modes/index.ts'
-import { applyLiteralEditMode } from './literal.ts'
 import { applyTolerantEdit, type TolerantEditOptions } from './tolerant.ts'
 
 export interface EditModeHostHooksOptions {
@@ -17,7 +16,6 @@ export interface EditModeHostHooksOptions {
 }
 
 export function installEditModeHooks(ctx: unknown, options: EditModeHostHooksOptions): void {
-  applyLiteralEditMode()
   applyTolerantEdit(ctx, {
     missGuard: options.missGuard,
     providers: options.providers,

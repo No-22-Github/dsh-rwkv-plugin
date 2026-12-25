@@ -3,6 +3,7 @@ import {
   flushPending,
   feedDelta,
   LoopGuard,
+  readCompletionPayload,
   sseData,
   type CompletionPayload,
   type GenerateResult,
@@ -41,6 +42,26 @@ function finishOf(value: string | undefined): FinishReason {
     default:
       return 'unknown'
   }
+}
+
+/** Use JSON for logprobs or a non-streaming server, and provider-specific SSE chunks otherwise. */
+export async function readCompletionResponse(
+  response: Response,
+  json: boolean,
+  view: (data: unknown) => StreamChunkView,
+  options: ReadStreamOptions,
+): Promise<GenerateResult> {
+  if (!json) {
+    if (response.body === null) throw new BackendError('streaming response has no body', 'PROVIDER_PROTOCOL_ERROR')
+    return readCompletionStream(response.body, view, options)
+  }
+  let completion: unknown
+  try {
+    completion = await response.json()
+  } catch {
+    throw new BackendError('non-streaming completion response is not JSON', 'PROVIDER_PROTOCOL_ERROR')
+  }
+  return finishCompletion(readCompletionPayload(completion), options)
 }
 
 /** Reads an OpenAI-style SSE completion stream with client-side stops and the loop guard. */

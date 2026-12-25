@@ -1,14 +1,14 @@
 // Host-owned, text-only requests. Keep this path independent of Agent state,
 // retries and tool execution even when compaction replays the tool catalog.
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { BackendError, type Generator, type Sampling } from './backend/generator.ts'
+import { BackendError, type ChatMessage, type Generator, type Sampling } from './backend/generator.ts'
 import { stripLeadingThinkBlocks } from './core/parse.ts'
 import { renderPrompt, toolResponse, type Entry } from './core/prompt.ts'
 import { systemText } from './history.ts'
 import { countTokens } from './tokenizer.ts'
 import type { TraceRecord } from './trace-stats.ts'
 
-function auxiliaryPrompt(options: GenerateOptions<string>): string {
+function auxiliaryPrompt(options: GenerateOptions<string>, messages?: ChatMessage[]): string {
   const head = [options.system, systemText(options.messages)].filter(Boolean).join('\n\n')
   const entries: Entry[] = [{ role: 'system', text: head }]
   const names = new Map<string, string>()
@@ -35,7 +35,7 @@ function auxiliaryPrompt(options: GenerateOptions<string>): string {
   }
   // No forced thinking prefix: short titles and structured responses share the
   // same hard cap as any reasoning the model chooses to emit.
-  return renderPrompt(entries, { thinking: 'off' })
+  return renderPrompt(entries, { thinking: 'off' }, messages)
 }
 
 interface AuxiliarySettings {
@@ -53,9 +53,11 @@ export async function* streamAuxiliary(
   if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
     throw new BackendError('maxTokens must be a positive integer', 'UNSUPPORTED_OPTION')
   }
-  const prompt = auxiliaryPrompt(options)
+  const messages: ChatMessage[] | undefined = settings.generator.chat ? [] : undefined
+  const prompt = auxiliaryPrompt(options, messages)
   const result = await settings.generator.generate({
     prompt, maxTokens,
+    ...messages ? { messages } : {},
     stops: ['\nUser:', '\nSystem:', '\nTool:', ...(options.stop ?? [])],
     sampling: { ...settings.sampling, temperature: options.temperature ?? settings.sampling.temperature },
     signal: options.signal,

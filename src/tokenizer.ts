@@ -52,6 +52,24 @@ export function countTokens(text: string): number {
   return encodeTokens(text).length
 }
 
+/** Slice repeatedly by code point without rebuilding strings from arrays.
+ * Only supplementary characters require a code point to UTF-16 index. */
+export function codePointSlices(text: string) {
+  let offsets: number[] | undefined
+  if (/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(text)) {
+    offsets = [0]
+    let at = 0
+    for (const char of text) offsets.push(at += char.length)
+  }
+  const length = offsets ? offsets.length - 1 : text.length
+  const piece = (n: number, tail: boolean) => {
+    const index = tail ? length - n : n
+    const at = offsets?.[index] ?? index
+    return tail ? text.slice(at) : text.slice(0, at)
+  }
+  return { length, piece }
+}
+
 /**
  * Deterministically truncate `text` to at most `maxTokens` RWKV World tokens
  * keeping ~60% head and ~40% tail joined by `separator`.
@@ -67,106 +85,49 @@ export function truncateTokensHeadTail(text: string, maxTokens: number, separato
   const fullIds = encodeTokens(text)
   if (fullIds.length <= maxTokens) return text
 
-  const cps = Array.from(text)
-
-  const matchesPrefix = (ids: Uint16Array): boolean => {
-    if (ids.length === 0 || ids.length > fullIds.length) return false
-    for (let i = 0; i < ids.length; i++) {
-      if (ids[i] !== fullIds[i]) return false
-    }
-    return true
-  }
-
-  const matchesSuffix = (ids: Uint16Array): boolean => {
-    if (ids.length === 0 || ids.length > fullIds.length) return false
-    const offset = fullIds.length - ids.length
-    for (let i = 0; i < ids.length; i++) {
-      if (ids[i] !== fullIds[offset + i]) return false
-    }
-    return true
-  }
-
-  // Largest Unicode code-point prefix within `budget` tokens, snapped back to
-  // an exact RWKV token boundary of `fullIds` so words/tokens are never split.
-  const sliceHead = (budget: number): string => {
+  // Keep exactly the original binary search probes: token merges can make
+  // counts non-monotone. Both ends use code point lengths, not UTF-16 offsets.
+  const { length, piece } = codePointSlices(text)
+  const slice = (budget: number, tail = false): string => {
     if (budget <= 0) return ''
     let lo = 0
-    let hi = cps.length
+    let hi = length
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2)
-      if (encodeTokens(cps.slice(0, mid).join('')).length <= budget) lo = mid
+      if (countTokens(piece(mid, tail)) <= budget) lo = mid
       else hi = mid - 1
     }
-    if (lo === 0) return ''
-    for (let k = lo; k > 0 && lo - k <= 32; k--) {
-      const candidate = cps.slice(0, k).join('')
-      if (matchesPrefix(encodeTokens(candidate))) return candidate
+    // Snap to a span of whole tokens from the uncut input.
+    for (let n = lo; n > 0 && lo - n <= 32; n--) {
+      const candidate = piece(n, tail)
+      const ids = encodeTokens(candidate)
+      const offset = tail ? fullIds.length - ids.length : 0
+      if (ids.length && ids.length <= fullIds.length && ids.every((id, i) => id === fullIds[offset + i])) return candidate
     }
-    return cps.slice(0, lo).join('')
-  }
-
-  // Longest Unicode code-point suffix within `budget` tokens, snapped forward to
-  // an exact RWKV token boundary of `fullIds`.
-  const sliceTail = (budget: number): string => {
-    if (budget <= 0) return ''
-    let lo = 0
-    let hi = cps.length
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2)
-      if (encodeTokens(cps.slice(mid).join('')).length <= budget) hi = mid
-      else lo = mid + 1
-    }
-    if (lo >= cps.length) return ''
-    for (let s = lo; s < cps.length && s - lo <= 32; s++) {
-      const candidate = cps.slice(s).join('')
-      if (matchesSuffix(encodeTokens(candidate))) return candidate
-    }
-    return cps.slice(lo).join('')
+    return piece(lo, tail)
   }
 
   const sepTokens = encodeTokens(separator).length
   const keep = maxTokens - sepTokens
-  if (keep <= 1) {
-    let budget = maxTokens
-    while (budget > 0) {
-      const out = sliceHead(budget).trimEnd()
-      if (out === '' || countTokens(out) <= maxTokens) return out
-      budget--
+  if (keep > 1) {
+    let head = Math.max(1, Math.floor(keep * 0.6))
+    let tail = Math.max(1, keep - head)
+    while (head > 0 || tail > 0) {
+      const left = slice(head).trimEnd()
+      const right = slice(tail, true).trimStart()
+      const out = left && right ? left + separator + right : left || right
+      if (!out || countTokens(out) <= maxTokens) return out
+      // A merge across a separator can push the joined text over budget.
+      if (tail >= head && tail > 0) tail--
+      else head--
     }
     return ''
   }
-
-  let headBudget = Math.max(1, Math.floor(keep * 0.6))
-  let tailBudget = Math.max(1, keep - headBudget)
-
-  const build = (hb: number, tb: number): string => {
-    const head = sliceHead(hb).trimEnd()
-    const tail = sliceTail(tb).trimStart()
-    if (head === '' && tail === '') return ''
-    if (head === '') return tail
-    if (tail === '') return head
-    return `${head}${separator}${tail}`
+  for (let budget = maxTokens; budget > 0; budget--) {
+    const out = slice(budget).trimEnd()
+    if (!out || countTokens(out) <= maxTokens) return out
   }
-
-  let out = build(headBudget, tailBudget)
-  // Re-tokenization across separator boundaries can occasionally add 1 token;
-  // shrink deterministically until the budget invariant holds strictly.
-  while (out !== '' && countTokens(out) > maxTokens && (headBudget > 0 || tailBudget > 0)) {
-    if (tailBudget >= headBudget && tailBudget > 0) tailBudget--
-    else if (headBudget > 0) headBudget--
-    else break
-    out = build(headBudget, tailBudget)
-  }
-  if (out !== '' && countTokens(out) > maxTokens) {
-    let budget = maxTokens
-    while (budget > 0) {
-      const fallback = sliceHead(budget).trimEnd()
-      if (fallback === '' || countTokens(fallback) <= maxTokens) return fallback
-      budget--
-    }
-    return ''
-  }
-  return out
+  return ''
 }
 
 /** Vocabulary size of the vendored tokenizer (65,530 = rwkv_vocab_v20230424). */

@@ -7,10 +7,6 @@
 //     [--state ID] [--adapter ID] [--no-empty-think] [--installed] [--trace-dir DIR] [--session-id ID] [--model-id ID] [--extra-patch FILE]
 //     [--current-date [--time-zone ZONE]] [--native-edit] "task text"   (or `-` / stdin)
 //
-// Edit tool: the line-range `edit_lines` is mounted by default (src/line-edit.ts),
-// and the RWKV catalog then hides the literal `edit`. --native-edit (or
-// --no-line-edit) leaves it out for A/B runs with DSH's own edit.
-//
 // --installed: the plugin was added to --home's headless profile with
 // `dsh plugin --profile headless add <dir>` (how a container runs it); only
 // its config is patched. Otherwise the plugin is inserted by file path, which
@@ -54,23 +50,16 @@ const { values, positionals } = parseArgs({
     // YAML rows appended to the generated cordis.patch.yml (eval overlays: extra
     // plugins, web provider selection). Top-level list items, same indentation.
     'extra-patch': { type: 'string' },
-    // File edit mode: 'tolerant' (default), 'line-edit', or 'literal'.
     'edit-mode': { type: 'string' },
-    // Mount the edit_lines tool (src/line-edit.ts); kept for --edit-mode line-edit or explicit --line-edit.
-    'line-edit': { type: 'boolean' },
     // Native literal edit without tolerance: an explicit opt-out for A/B runs.
     'native-edit': { type: 'boolean', default: false },
-    // Context management mode: 'auto-fold' (default), 'full', 'worklist', or 'relay'.
     'history-mode': { type: 'string' },
-    'worklist-min-fold': { type: 'string' },
     'worklist-budget': { type: 'string' },
     'worklist-epoch-target': { type: 'string' },
     'worklist-keep-recent': { type: 'string' },
     'worklist-exempt-tokens': { type: 'string' },
     'worklist-backbone-max': { type: 'string' },
     'worklist-hard-cap': { type: 'string' },
-    // Mount the stateful worklist tools (src/todo.ts); shown to the model only when historyMode is 'worklist'.
-    todo: { type: 'boolean', default: true },
     // System prompt ends with the current date (off: eval prompts match the training rows).
     'current-date': { type: 'boolean', default: false },
     // IANA zone for the date line and for DSH itself (TZ, so bash's `date` agrees).
@@ -88,7 +77,7 @@ const { values, positionals } = parseArgs({
   },
 })
 if (!values['base-url'] || !values.model) {
-  console.error('usage: node scripts/headless.ts --backend irwkv|lightning --base-url URL --model ID [options] "task" | -')
+  console.error('usage: node scripts/headless.ts --backend irwkv|lightning|openai --base-url URL --model ID [options] "task" | -')
   process.exit(2)
 }
 
@@ -183,23 +172,19 @@ if (!isThinkingMode(resolvedThinking)) {
 }
 const resolvedEditMode = values['edit-mode']
   ?? (typeof extraPluginConfig.editMode === 'string' ? extraPluginConfig.editMode : undefined)
-  ?? (values['native-edit'] ? 'literal' : values['line-edit'] === true ? 'line-edit' : 'tolerant')
+  ?? (values['native-edit'] ? 'literal' : 'tolerant')
 if (
   resolvedEditMode !== 'tolerant' &&
-  resolvedEditMode !== 'line-edit' &&
   resolvedEditMode !== 'literal'
 ) {
-  throw new Error(`--edit-mode must be tolerant, line-edit, or literal (got ${String(resolvedEditMode)})`)
+  throw new Error(`--edit-mode must be tolerant or literal (got ${String(resolvedEditMode)})`)
 }
 const resolvedHistoryMode = values['history-mode']
   ?? (typeof extraPluginConfig.historyMode === 'string' ? extraPluginConfig.historyMode : undefined)
   ?? 'auto-fold'
-if (resolvedHistoryMode !== 'auto-fold' && resolvedHistoryMode !== 'full' && resolvedHistoryMode !== 'worklist' && resolvedHistoryMode !== 'relay') {
-  throw new Error(`--history-mode must be auto-fold, full, worklist, or relay (got ${String(resolvedHistoryMode)})`)
+if (resolvedHistoryMode !== 'auto-fold' && resolvedHistoryMode !== 'full') {
+  throw new Error(`--history-mode must be auto-fold or full (got ${String(resolvedHistoryMode)})`)
 }
-const resolvedMinFold = values['worklist-min-fold'] !== undefined
-  ? Number(values['worklist-min-fold'])
-  : typeof extraPluginConfig.worklistMinFoldTokens === 'number' ? extraPluginConfig.worklistMinFoldTokens : undefined
 const resolvedBudget = values['worklist-budget'] !== undefined
   ? Number(values['worklist-budget'])
   : typeof extraPluginConfig.worklistBudgetTokens === 'number' ? extraPluginConfig.worklistBudgetTokens : undefined
@@ -231,9 +216,6 @@ if (
 ) {
   throw new Error(`--post-tool-reminder-mode must be current_turn, failure_only, or none (got ${String(resolvedPostToolReminderMode)})`)
 }
-if (resolvedMinFold !== undefined && (!Number.isInteger(resolvedMinFold) || resolvedMinFold < 0)) {
-  throw new Error(`--worklist-min-fold must be a non-negative integer (got ${String(resolvedMinFold)})`)
-}
 if (resolvedBudget !== undefined && (!Number.isInteger(resolvedBudget) || resolvedBudget <= 0)) {
   throw new Error(`--worklist-budget must be a positive integer (got ${String(resolvedBudget)})`)
 }
@@ -264,9 +246,9 @@ pluginConfig.thinking = resolvedThinking
 pluginConfig.historyEmptyThink = resolvedEmptyThink
 pluginConfig.maxSteps = Number(values['max-steps'])
 pluginConfig.currentDate = values['current-date']
+pluginConfig.exposeAsSubagent = false
 pluginConfig.editMode = resolvedEditMode
 pluginConfig.historyMode = resolvedHistoryMode
-if (resolvedMinFold !== undefined) pluginConfig.worklistMinFoldTokens = resolvedMinFold
 if (resolvedBudget !== undefined) pluginConfig.worklistBudgetTokens = resolvedBudget
 if (resolvedEpochTarget !== undefined) pluginConfig.worklistEpochTargetTokens = resolvedEpochTarget
 if (resolvedKeepRecent !== undefined) pluginConfig.worklistKeepRecentPairs = resolvedKeepRecent
@@ -286,21 +268,11 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
   ...Object.entries(pluginConfig).map(([key, value]) => `${indent}${key}: ${json(value)}`),
   `${indent}models:`,
   ...modelRows.map(row => `${indent}  ${row}`),
-  ...(resolvedEditMode === 'line-edit'
-    ? ['- insert:', '    - id: rwkv-edit-lines', `      name: ${json(values.installed
-      ? 'dsh-rwkv-plugin/line-edit'
-      : pathToFileURL(join(pluginRoot, fromSource ? 'src/line-edit.ts' : 'lib/line-edit.js')).href)}`]
-    : []),
-  ...(values.todo && resolvedHistoryMode === 'worklist'
-    ? ['- insert:', '    - id: rwkv-todo', `      name: ${json(values.installed
-      ? 'dsh-rwkv-plugin/todo'
-      : pathToFileURL(join(pluginRoot, fromSource ? 'src/todo.ts' : 'lib/todo.js')).href)}`]
-    : []),
   '- id: session-title-llm',
   '  disabled: true',
   // Older headless profiles have no agent-presets service, so the plugin's
   // preset and its rwkv_agent delegate tool cannot activate there; say so up front.
-  ...(values.installed ? ['- id: preset-rwkv', '  disabled: true', '- id: tool-rwkv-agent', '  disabled: true'] : []),
+  ...(values.installed ? ['- id: preset-rwkv', '  disabled: true'] : []),
   '- id: agent-default-model',
   "  name: '@deepseek-ai/dsh-agent-default-model'",
   '  config:',

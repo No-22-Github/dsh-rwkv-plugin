@@ -39,7 +39,7 @@ sequenceDiagram
 | 运行时上下文 | 5 段 | 仅保留工作目录、沙箱策略 2 段（约 64 token） |
 | 工具并发 | 支持并行多个 | 单步仅调 1 个工具 |
 | 输出格式与纠错 | 接口保证 | 插件解析、容错修复、格式重问与强制收尾 |
-| 上下文压缩 | DSH 内置压缩 | 不走 DSH 压缩；默认 `auto-fold v2`，可选 `worklist` / `relay` / `full` |
+| 上下文压缩 | DSH 内置压缩 | 不走 DSH 压缩；默认 `auto-fold v2`，可选 `full` |
 | 图片、文件附件 | 原生支持 | 替换为 `[image]` / `[file]` 占位符 |
 | 采样与停止符 | DSH 控制 | 插件管停止符；采样默认 `agent-fast`，DSH 仅覆盖温度 |
 | Token 计数 | 接口返回 | 后端未返回时用 vendored `rwkv-tokenizer` WASM 精确计数 |
@@ -51,12 +51,12 @@ sequenceDiagram
 - **`src/core/`（纯核心层）**：不依赖 DSH 运行时与重型宿主状态，供浏览器设置页、headless 脚本与训练管线直接 import。
   - 提示词与协议：`dsh-prompt.ts`、`prompt.ts`、`tools.ts`、`defaults.ts`、`time-zone.ts`
   - 决策循环与解析：`agent.ts`、`parse.ts`、`policy.ts`、`step-gates.ts`、`tool-mappings.ts`、`tool-repairs.ts`
-  - 上下文折叠：`worklist.ts`、`fold-pairs.ts`、`fold-window.ts`、`todo-state.ts`、`relay.ts`
-  - 编辑纯逻辑：`src/core/edit-modes/`（`tolerant.ts`、`line-edit.ts`、`literal.ts`、`shared.ts`）及 `tolerant-edit.ts`、`line-edit.ts`
+  - 上下文折叠：`worklist.ts`、`fold-pairs.ts`、`fold-window.ts`
+  - 编辑纯逻辑：`src/core/edit-modes/`（`index.ts`、`tolerant.ts`）
 - **`src/`（宿主、后端与 UI 层）**：
-  - 宿主接入：`index.ts`、`dsh-host.ts`、`adapter.ts`、`history.ts`、`session-setup.ts`、`routes.ts`、`paths.ts`、`result-budget.ts`、`tokenizer.ts`、`relay-store.ts`、`traces.ts`、`trace-stats.ts`
-  - 后端调用：`src/backend/`（`generator.ts`、`lightning.ts`、`irwkv.ts`、`stream.ts`）
-  - 宿主编辑工具：`src/edit-modes/`（含 `mode-state.ts`、`observations.ts`、`syntax-check.ts`、`folded-read-guard.ts`）及根导出 `line-edit.ts` / `todo.ts`
+  - 宿主接入：`index.ts`、`dsh-host.ts`、`adapter.ts`、`history.ts`、`session-setup.ts`、`routes.ts`、`paths.ts`、`result-budget.ts`、`tokenizer.ts`、`traces.ts`、`trace-stats.ts`
+  - 后端调用：`src/backend/`（`generator.ts`、`lightning.ts`、`irwkv.ts`、`openai.ts`、`stream.ts`）
+  - 宿主编辑工具：`src/edit-modes/`（含 `tolerant.ts`、`syntax-check.ts`、`folded-read-guard.ts`）
   - 前端面板：`src/client/`（设置页、`TraceView.tsx`「RWKV」标签页、模型/Adapter/State 选择器）
 
 ## 核心设计原则
@@ -68,5 +68,5 @@ sequenceDiagram
 ## 专题文档
 
 - **[wire-and-prompt.md](wire-and-prompt.md)**：RWKV 字节级提示词格式、`Assistant:` 无空格铁律、停止符、`agent-fast` 采样、`recover-preamble` 与容错解析、兜底开关与轨迹排查。
-- **[edit-modes.md](edit-modes.md)**：3 种编辑模式（`tolerant` / `line-edit` / `literal`）、Anchored Batch `edit_lines` 三级自愈、`src/core/edit-modes/` 与 `src/edit-modes/` 解耦与增量语法闸门。
-- **[context-modes.md](context-modes.md)**：`auto-fold v2`（默认）、`relay`、`worklist`、`full` 上下文管理、`3000` tok 结果截断与 `folded-read-guard` 防盲改机制。
+- **[edit-modes.md](edit-modes.md)**：容错编辑、精确编辑、增量语法检查和重读保护。
+- **[context-modes.md](context-modes.md)**：`auto-fold v2`（默认）和`full` 上下文管理、`3000` tok 结果截断与 `folded-read-guard` 防盲改机制。

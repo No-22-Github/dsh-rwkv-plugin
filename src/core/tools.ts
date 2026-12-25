@@ -1,24 +1,8 @@
 // Tool catalog assembly for the RWKV wire (built-in mappings live in
-// `tool-mappings.ts`; name/argument repairs live in `tool-repairs.ts`;
-// stateful worklist schemas/helpers live in `todo-state.ts`).
+// `tool-mappings.ts`; name/argument repairs live in `tool-repairs.ts`).
 
 import { PINNED_DSH_TOOL_TEXT } from './dsh-prompt.ts'
-import { editLinesTrainedWireSpec, LINE_EDIT_DSH_WIRE_ARGUMENTS } from './edit-modes/index.ts'
-import { TODO_PLAN_TOOL } from './todo-state.ts'
-import { BUILTIN_MAPPINGS, workspacePath, type DshToolSchema, type WireTool } from './tool-mappings.ts'
-
-export {
-  isWorklistTool,
-  normalizeWorklistStatus,
-  parsePlanItems,
-  sanitizeWorklistField,
-  TODO_PLAN_DESCRIPTION,
-  TODO_PLAN_TOOL,
-  TODO_UPDATE_DESCRIPTION,
-  TODO_UPDATE_TOOL,
-  WORKLIST_TOOLS,
-  type WorklistStatus,
-} from './todo-state.ts'
+import { BUILTIN_MAPPINGS, type DshToolSchema, type WireTool } from './tool-mappings.ts'
 
 export {
   BUILTIN_MAPPINGS,
@@ -106,12 +90,13 @@ export function flatPlaceholder(parameters: Record<string, unknown>): string {
   return JSON.stringify(flat)
 }
 
+/** Old host installations may still offer the retired plugin tools. */
+export function buildExcludedTools(options: { readonly excludeTools?: readonly string[] }): string[] {
+  return ['edit_lines', 'todo_plan', 'todo_update', ...options.excludeTools ?? []]
+}
+
 export function buildCatalog(offered: readonly DshToolSchema[], options: CatalogOptions): WireTool[] {
-  const exclude = new Set(options.exclude ?? [])
-  // The line-range edit replaces the literal one wherever it is mounted and active.
-  if (offered.some(tool => tool.name === 'edit_lines') && !exclude.has('edit_lines')) exclude.add('edit')
-  // Stateful worklist replaces DSH's whole-list `todo_write` when offered and active.
-  if (offered.some(tool => tool.name === TODO_PLAN_TOOL) && !exclude.has(TODO_PLAN_TOOL)) exclude.add('todo_write')
+  const exclude = new Set(buildExcludedTools({ excludeTools: options.exclude }))
   const tools: WireTool[] = []
   for (const tool of offered) {
     const mapping = BUILTIN_MAPPINGS[tool.name]
@@ -121,9 +106,7 @@ export function buildCatalog(offered: readonly DshToolSchema[], options: Catalog
       tools.push({
         name: tool.name,
         description: pinned?.description ?? tool.description,
-        arguments: tool.name === 'edit_lines'
-          ? LINE_EDIT_DSH_WIRE_ARGUMENTS
-          : pinned !== undefined ? JSON.stringify(pinned.arguments) : flatPlaceholder(tool.parameters),
+        arguments: pinned !== undefined ? JSON.stringify(pinned.arguments) : flatPlaceholder(tool.parameters),
         dshName: tool.name,
         schema: tool.parameters,
         native: true,
@@ -131,18 +114,15 @@ export function buildCatalog(offered: readonly DshToolSchema[], options: Catalog
         fromDsh: args => args,
       })
     } else if (mapping !== undefined) {
-      const effective = tool.name === 'edit_lines'
-        ? editLinesTrainedWireSpec(workspacePath)
-        : mapping
-      if (exclude.has(tool.name) || exclude.has(effective.wireName)) continue
+      if (exclude.has(tool.name) || exclude.has(mapping.wireName)) continue
       tools.push({
-        name: effective.wireName,
-        description: effective.description,
-        arguments: effective.arguments,
+        name: mapping.wireName,
+        description: mapping.description,
+        arguments: mapping.arguments,
         dshName: tool.name,
-        schema: effective.schema,
-        toDsh: effective.toDsh,
-        fromDsh: effective.fromDsh,
+        schema: mapping.schema,
+        toDsh: mapping.toDsh,
+        fromDsh: mapping.fromDsh,
       })
     } else if (options.mode === 'passthrough' && !exclude.has(tool.name) && tool.name !== EXIT_TOOL_NAME) {
       tools.push({
@@ -163,6 +143,6 @@ export function buildCatalog(offered: readonly DshToolSchema[], options: Catalog
 }
 
 export function toolAccessDescription(tools: readonly WireTool[]): string {
-  const mutating = tools.some(tool => ['write', 'edit', 'edit_lines', 'bash'].includes(tool.dshName))
+  const mutating = tools.some(tool => ['write', 'edit', 'bash'].includes(tool.dshName))
   return mutating ? 'isolated tools, including the explicitly listed mutation tools' : 'read-only tools'
 }

@@ -1,21 +1,14 @@
-// History pair pairing, folded ledger formatting, completed-turn backbone
-// compaction, and path-level read/write tracking (`foldedUnreadPaths` +
-// `findLatestUneditedReadPair`) shared by `auto-fold` and active `worklist`.
-
 import { countTokens } from '../tokenizer.ts'
 import { FOLDED_OUTPUT_MARKER } from './defaults.ts'
 import type { HistoryItem } from './policy.ts'
 import { collapseBlock, formatHistoryThink, recordToolCall, toolResponse } from './prompt.ts'
-import { isNotedTodoUpdateCall, isWorklistTool } from './todo-state.ts'
 
 export { FOLDED_OUTPUT_MARKER }
 
 export const MAX_PINNED_UNEDITED_READ_TOKENS = 2400
-const MAX_PRIOR_TURN_FALLBACK_RESULT_CHARS = 1600
-const PRIOR_TURN_FOLDED_MARKER = '...(prior-turn output folded)...'
 
 export const READ_PIN_TOOLS: ReadonlySet<string> = new Set(['read', 'read_file'])
-export const WRITE_PIN_TOOLS: ReadonlySet<string> = new Set(['edit', 'edit_file', 'edit_lines', 'write', 'write_file'])
+export const WRITE_PIN_TOOLS: ReadonlySet<string> = new Set(['edit', 'edit_file', 'write', 'write_file'])
 const READ_WRITE_TOOLS: ReadonlySet<string> = new Set(['read', 'read_file', 'write', 'write_file'])
 
 export interface CallPair {
@@ -23,7 +16,6 @@ export interface CallPair {
   readonly resultIndex: number
   readonly name: string
   readonly ok: boolean
-  readonly notedUpdate: boolean
 }
 
 /** Rendering of one HistoryItem as prompt bytes, for exact RWKV token counting. */
@@ -82,7 +74,6 @@ export function collectPairs(history: readonly HistoryItem[], from: number, to: 
           resultIndex: index,
           name: match.item.name,
           ok: item.ok,
-          notedUpdate: item.ok && isNotedTodoUpdateCall(match.item),
         })
       }
     }
@@ -90,118 +81,19 @@ export function collectPairs(history: readonly HistoryItem[], from: number, to: 
   return pairs
 }
 
-function describeCallTarget(callItem: Extract<HistoryItem, { kind: 'call' }>, includeQueries = false): string {
+function describeCallTarget(callItem: Extract<HistoryItem, { kind: 'call' }>): string {
   const args = callItem.args
-  const firstQuery = includeQueries && Array.isArray(args.queries) && args.queries.length > 0 ? args.queries[0] : undefined
+  const firstQuery = Array.isArray(args.queries) && args.queries.length > 0 ? args.queries[0] : undefined
   const rawKey = args.file_path ?? args.path ?? args.pattern ?? args.command ?? args.url ?? args.query ?? firstQuery
   if (typeof rawKey !== 'string' || rawKey.trim() === '') return ''
   const clean = rawKey.trim().replace(/\s+/g, ' ')
-  let target = clean.length > 80 ? `${clean.slice(0, 77)}...` : clean
-  if (callItem.name === 'edit_lines' && Array.isArray(args.edits) && args.edits.length > 0) {
-    const first = args.edits[0] as Record<string, unknown> | undefined
-    if (first && first.start_line !== undefined && first.end_line !== undefined) {
-      const extra = args.edits.length > 1 ? ` (+${args.edits.length - 1})` : ''
-      target = `${target}:${String(first.start_line)}-${String(first.end_line)}${extra}`
-    }
-  } else if (callItem.name === 'edit_lines' && args.start_line !== undefined && args.end_line !== undefined) {
-    target = `${target}:${String(args.start_line)}-${String(args.end_line)}`
-  }
-  return target
+  return clean.length > 80 ? `${clean.slice(0, 77)}...` : clean
 }
 
 function stripReasoning(item: HistoryItem, keepAssistantReasoning: boolean): HistoryItem {
   if ((item.kind !== 'call' && item.kind !== 'assistant') || !item.reasoning) return item
   if (keepAssistantReasoning && item.kind === 'assistant') return item
   return { ...item, reasoning: undefined }
-}
-
-function summarizeCallPair(
-  callItem: Extract<HistoryItem, { kind: 'call' }>,
-  resultItem: Extract<HistoryItem, { kind: 'result' }>,
-): string {
-  const target = describeCallTarget(callItem, true)
-  let outcome = resultItem.ok ? 'ok' : 'error'
-  if (resultItem.ok && callItem.name === 'bash') {
-    const m = /\[exit code: (\d+)\]/.exec(resultItem.text)
-    outcome = m ? `exit ${m[1]}` : 'exit 0'
-  }
-  return `- ${callItem.name}${target ? ` ${target}` : ''} -> ${outcome}`
-}
-
-export function formatFoldedStepsNote(pairs: readonly CallPair[], history: readonly HistoryItem[]): string {
-  const lines = pairs.map(pair =>
-    summarizeCallPair(
-      history[pair.callIndex] as Extract<HistoryItem, { kind: 'call' }>,
-      history[pair.resultIndex] as Extract<HistoryItem, { kind: 'result' }>,
-    ),
-  )
-  return `[Earlier workspace steps in this turn (raw outputs folded; re-read a file before calling edit if its read output is no longer shown):\n${lines.join('\n')}]`
-}
-
-function compactPriorResult(item: Extract<HistoryItem, { kind: 'result' }>): HistoryItem {
-  if (item.text.length <= MAX_PRIOR_TURN_FALLBACK_RESULT_CHARS) return item
-  const trimmed = item.text.trim()
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return item
-  const head = 1100
-  const tail = 400
-  return {
-    ...item,
-    text: `${item.text.slice(0, head)}\n${PRIOR_TURN_FOLDED_MARKER}\n${item.text.slice(item.text.length - tail)}`,
-  }
-}
-
-/**
- * Fold one finished earlier turn `[from, to)` down to its user/final backbone:
- * - when a worklist was used, keep its final `todo_plan`/`todo_update` snapshot;
- * - when NO worklist was used (unplanned fallback), always keep the last real
- *   workspace call/result pair (plus a 1-line-per-step ledger of earlier pairs)
- *   so subsequent turns retain concrete workspace context and tool-calling shape.
- */
-export function foldCompletedTurn(
-  history: readonly HistoryItem[],
-  from: number,
-  to: number,
-  options?: { readonly keepReasoning?: boolean },
-): HistoryItem[] {
-  const pairs = collectPairs(history, from, to)
-  const lastWorklist = [...pairs].reverse().find(pair => pair.ok && isWorklistTool(pair.name))
-  const fallbackPair = lastWorklist === undefined
-    ? ([...pairs].reverse().find(pair => pair.ok) ?? pairs[pairs.length - 1])
-    : undefined
-  const earlierUnplannedPairs = lastWorklist === undefined && fallbackPair !== undefined
-    ? pairs.filter(pair => pair.callIndex !== fallbackPair.callIndex)
-    : []
-  const hasFinal = history.slice(from, to).some(item => item.kind === 'assistant')
-
-  const keptIndices = new Set<number>()
-  for (let index = from; index < to; index++) {
-    const kind = history[index]!.kind
-    if (kind === 'user' || kind === 'note' || kind === 'assistant') keptIndices.add(index)
-  }
-  if (lastWorklist !== undefined) {
-    keptIndices.add(lastWorklist.callIndex)
-    keptIndices.add(lastWorklist.resultIndex)
-  } else if (fallbackPair !== undefined) {
-    keptIndices.add(fallbackPair.callIndex)
-    keptIndices.add(fallbackPair.resultIndex)
-  }
-
-  const out: HistoryItem[] = []
-  let insertedLedger = false
-  for (let index = from; index < to; index++) {
-    if (!keptIndices.has(index)) continue
-    if (!insertedLedger && earlierUnplannedPairs.length > 0 && fallbackPair !== undefined && index === fallbackPair.callIndex) {
-      out.push({ kind: 'note', text: formatFoldedStepsNote(earlierUnplannedPairs, history) })
-      insertedLedger = true
-    }
-    const item = history[index]!
-    if (hasFinal && fallbackPair !== undefined && index === fallbackPair.resultIndex && item.kind === 'result') {
-      out.push(compactPriorResult(item))
-    } else {
-      out.push(stripReasoning(item, options?.keepReasoning === true))
-    }
-  }
-  return out
 }
 
 function normalizePosixPath(raw: string): string {
@@ -309,7 +201,7 @@ export function maskResultInPlace(
   rawResultTokens?: number,
 ): Extract<HistoryItem, { kind: 'result' }> {
   if (resultItem.text.startsWith(FOLDED_OUTPUT_MARKER)) return resultItem
-  const target = describeCallTarget(callItem, true)
+  const target = describeCallTarget(callItem)
   const trimmedTrailing = resultItem.text.endsWith('\n') ? resultItem.text.slice(0, -1) : resultItem.text
   const lineCount = resultItem.text === '' ? 0 : trimmedTrailing.split('\n').length
   const tokCount = rawResultTokens ?? countTokens(resultItem.text)
@@ -427,7 +319,7 @@ export function foldedUnreadPaths(
     if (target === undefined) continue
     if (
       (pair.name === 'read' || pair.name === 'read_file')
-      && (resultItem.text.startsWith(FOLDED_OUTPUT_MARKER) || resultItem.text.includes(PRIOR_TURN_FOLDED_MARKER))
+      && resultItem.text.startsWith(FOLDED_OUTPUT_MARKER)
     ) {
       visibleInWindow.delete(target)
       continue

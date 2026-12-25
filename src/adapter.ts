@@ -11,14 +11,13 @@ import {
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
 import { BackendError, type Generator } from './backend/generator.ts'
+import { OpenAIChatClient } from './backend/openai.ts'
 import { IRWKVClient } from './backend/irwkv.ts'
 import { LightningClient } from './backend/lightning.ts'
 import { decideStep, type GenerationTrace, type HarnessConfig } from './core/agent.ts'
-import type { EditMode } from './core/defaults.ts'
 import { rwkvSystemHead } from './core/dsh-prompt.ts'
 import { currentDateLine, type ThinkingMode } from './core/prompt.ts'
 import { THINKING_SPEC } from './core/thinking.ts'
-import type { RelayOptions } from './core/relay.ts'
 import { buildCatalog, type ToolMode, type ToolNames, type ToolOverride } from './core/tools.ts'
 import type { WorklistOptions } from './core/worklist.ts'
 import { setFoldedUnreadPaths } from './folded-read-guard.ts'
@@ -27,13 +26,11 @@ import { historyFromMessages } from './history.ts'
 import { liveWire } from './live-wire.ts'
 import type { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
 import { runtimeCwd } from './paths.ts'
-import { RelayCardStore } from './relay-store.ts'
-import { buildExcludedTools } from './session-setup.ts'
 import {
   appendSessionTrace,
   argumentChanges,
   clipArguments,
-  TraceLocation,
+  type TraceLocation,
   type ArgumentChange,
   type TraceRecord,
 } from './traces.ts'
@@ -44,11 +41,11 @@ export const DEFAULT_MODEL_ID = 'default'
 export interface ModelConfig {
   readonly id: string
   readonly name?: string
-  readonly backend: 'lightning' | 'irwkv'
+  readonly backend: 'lightning' | 'irwkv' | 'openai'
   readonly baseURL: string
   /** Upstream model id. */
   readonly model: string
-  /** iRWKV bearer key or rwkv_lightning password. */
+  /** OpenAI or iRWKV bearer key or rwkv_lightning password. */
   readonly apiKey?: string
   /** Extra request headers, e.g. Cloudflare Access service-token headers. */
   readonly headers?: Record<string, string>
@@ -71,7 +68,6 @@ export interface AdapterSettings {
   readonly harness: HarnessConfig
   readonly toolMode: ToolMode
   readonly toolNames: ToolNames
-  readonly editMode?: EditMode
   readonly excludeTools: readonly string[]
   readonly toolOverrides?: Readonly<Record<string, ToolOverride>>
   readonly includeDeveloper: boolean
@@ -80,7 +76,6 @@ export interface AdapterSettings {
   readonly loopGuard: boolean
   readonly compressRequest?: boolean
   readonly traces?: TraceLocation
-  readonly relay?: RelayOptions
   readonly worklist?: WorklistOptions
   readonly onFoldEvent?: (sessionId: string, fold: { readonly kind: string; readonly beforeTokens: number; readonly afterTokens: number; readonly foldedTools: number }) => void
   readonly log?: (message: string) => void
@@ -116,7 +111,6 @@ function requestFailure(error: unknown, signal?: AbortSignal): StreamChunk {
 export class RwkvAdapter extends LlmAdapter {
   private readonly current: () => AdapterSettings
   private readonly clients = new Map<string, Generator>()
-  private readonly relayCards = new RelayCardStore()
 
   constructor(settings: () => AdapterSettings) {
     super()
@@ -159,7 +153,7 @@ export class RwkvAdapter extends LlmAdapter {
         provider,
         id: model.id,
         name: model.name ?? model.id,
-        description: `${model.backend === 'irwkv' ? 'iRWKV' : 'rwkv_lightning'} · ${model.model}${model.stateId ? ` · state ${model.stateId}` : ''}${adapterId ? ` · adapter ${adapterId}` : ''}`,
+        description: `${model.backend === 'openai' ? 'OpenAI Chat' : model.backend === 'irwkv' ? 'iRWKV' : 'rwkv_lightning'} · ${model.model}${model.stateId ? ` · state ${model.stateId}` : ''}${adapterId ? ` · adapter ${adapterId}` : ''}`,
         inputModalities: ['text'] as const,
       }
     }))
@@ -192,11 +186,12 @@ export class RwkvAdapter extends LlmAdapter {
     let client = this.clients.get(key)
     if (client !== undefined) return client
     const adapterId = config.adapterId ?? config.adapter?.id
-    if (config.backend === 'irwkv') {
+    if (config.backend === 'irwkv' || config.backend === 'openai') {
       if (config.stateId || adapterId) {
-        throw llmErrorWithCode(`rwkv: model "${config.id}" sets adapter/stateId, which iRWKV does not support`, 'INVALID_MODEL_CONFIG')
+        throw llmErrorWithCode(`rwkv: model "${config.id}" sets adapter/stateId, which ${config.backend} does not support`, 'INVALID_MODEL_CONFIG')
       }
-      client = new IRWKVClient({
+      const Client = config.backend === 'openai' ? OpenAIChatClient : IRWKVClient
+      client = new Client({
         baseURL: config.baseURL,
         model: config.model,
         ...config.apiKey ? { apiKey: config.apiKey } : {},
@@ -259,16 +254,10 @@ export class RwkvAdapter extends LlmAdapter {
         answerMaxTokens: Math.min(this.settings.harness.answerMaxTokens, maxTokens),
       },
       ...this.settings.currentDate ? { dateLine: currentDateLine(effectiveEpochMs, effectiveTimeZone) } : {},
-      ...this.settings.relay === undefined ? {} : { relay: this.settings.relay },
       ...this.settings.worklist === undefined ? {} : { worklist: this.settings.worklist },
     }
     const names = this.settings.toolNames
-    const exclude = buildExcludedTools({
-      excludeTools: this.settings.excludeTools,
-      editMode: this.settings.editMode,
-      worklist: this.settings.worklist,
-    })
-    const catalog = buildCatalog(options.tools ?? [], { mode: this.settings.toolMode, names, exclude, overrides: this.settings.toolOverrides, ...names === 'dsh' ? { pinnedDshText: true } : {} })
+    const catalog = buildCatalog(options.tools ?? [], { mode: this.settings.toolMode, names, exclude: this.settings.excludeTools, overrides: this.settings.toolOverrides, ...names === 'dsh' ? { pinnedDshText: true } : {} })
     const history = historyFromMessages(options.messages, catalog, {
       includeDeveloper: this.settings.includeDeveloper,
       names,
@@ -324,7 +313,6 @@ export class RwkvAdapter extends LlmAdapter {
 
     let settled = false
     const work = (async () => {
-      const relayLocation = location ?? new TraceLocation()
       return decideStep({
         history,
         tools: catalog,
@@ -334,12 +322,6 @@ export class RwkvAdapter extends LlmAdapter {
         ...options.signal ? { signal: options.signal } : {},
         ...sessionId ? { sessionId } : {},
         ...cwd !== undefined ? { cwd } : {},
-        ...this.settings.relay === undefined || sessionId === undefined ? {} : {
-          relay: {
-            cards: this.relayCards.load(relayLocation, sessionId),
-            save: card => this.relayCards.append(relayLocation, sessionId, card),
-          },
-        },
         hooks: {
           ...sessionId && missGuard ? {
             unchangedEditMiss: args => missGuard.unchanged(sessionId, args, cwd, options.signal),

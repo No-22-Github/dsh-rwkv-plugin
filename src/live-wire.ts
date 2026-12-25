@@ -6,16 +6,35 @@ import { countTokens } from './tokenizer.ts'
 
 const WIRE_SPLIT_RE = /(?=\n\n(?:System:|User:|Assistant:|Tool:))/g
 
-/** Exact RWKV token count per role block (matches `WirePanel.tsx` block splitting). */
+function wireBlocks(raw: string): string[] {
+  return raw === '' ? [] : raw.split(WIRE_SPLIT_RE).map(part => part.replace(/^\n+/, ''))
+}
+
+/** Exact RWKV token count per role block (matches WirePanel.tsx). */
 export function countWireBlockTokens(raw: string): number[] {
-  if (raw === '') return []
-  return raw.split(WIRE_SPLIT_RE).map(part => countTokens(part.replace(/^\n+/, '')))
+  return wireBlocks(raw).map(countTokens)
+}
+
+/** Reuse exact role blocks from this session's existing snapshot. The index
+ * lives only for this update, even if the full prompt contains private data. */
+function blockCounter(previous?: LiveWireSnapshot) {
+  const counts = new Map<string, number>()
+  const raw = previous?.fullPrompt ?? previous?.prompt
+  const tokens = previous?.fullBlockTokens ?? previous?.blockTokens
+  if (raw && tokens) wireBlocks(raw).forEach((block, i) => counts.set(block, tokens[i]!))
+  return (prompt: string) => wireBlocks(prompt).map(block => {
+    const known = counts.get(block)
+    if (known !== undefined) return known
+    const count = countTokens(block)
+    counts.set(block, count)
+    return count
+  })
 }
 
 export interface LiveWireSnapshot {
   readonly sessionId: string
   readonly model: string
-  readonly stage: 'decision' | 'answer' | 'card' | 'idle'
+  readonly stage: 'decision' | 'answer' | 'idle'
   readonly streaming: boolean
   readonly prompt: string
   readonly fullPrompt?: string
@@ -49,7 +68,7 @@ class LiveWireHub {
     sessionId: string,
     info: {
       readonly model: string
-      readonly stage: 'decision' | 'answer' | 'card'
+      readonly stage: 'decision' | 'answer'
       readonly prompt: string
       readonly fullPrompt?: string
       readonly promptTokens: number
@@ -57,6 +76,7 @@ class LiveWireHub {
       readonly fold?: ContextFoldEvent
     },
   ): void {
+    const countBlocks = blockCounter(this.states.get(sessionId))
     const state: LiveWireSnapshot = {
       sessionId,
       model: info.model,
@@ -65,8 +85,8 @@ class LiveWireHub {
       prompt: info.prompt,
       ...(info.fullPrompt === undefined ? {} : { fullPrompt: info.fullPrompt }),
       promptTokens: info.promptTokens,
-      blockTokens: countWireBlockTokens(info.prompt),
-      ...(info.fullPrompt === undefined ? {} : { fullBlockTokens: countWireBlockTokens(info.fullPrompt) }),
+      blockTokens: countBlocks(info.prompt),
+      ...(info.fullPrompt === undefined ? {} : { fullBlockTokens: countBlocks(info.fullPrompt) }),
       ...(info.pastThinks === undefined ? {} : { pastThinks: info.pastThinks }),
       output: '',
       outputTokens: 0,

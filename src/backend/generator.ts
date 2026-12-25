@@ -9,7 +9,13 @@ export type Sampling = SamplingDefaults
 /** agent-fast: default RWKV-7 G1 multi-step agent sampling preset. */
 export const AGENT_FAST: Sampling = AGENT_FAST_SAMPLING
 
+export interface ChatMessage {
+  readonly role: 'system' | 'user' | 'assistant'
+  readonly content: string
+}
+
 export interface GenerateRequest {
+  readonly messages?: readonly ChatMessage[]
   readonly prompt: string
   readonly maxTokens: number
   /** Decoded-text stops, matched on the client. */
@@ -45,6 +51,7 @@ export interface GenerateResult {
 }
 
 export interface Generator {
+  readonly chat?: boolean
   generate(request: GenerateRequest, onDelta?: (text: string) => void): Promise<GenerateResult>
 }
 
@@ -101,7 +108,10 @@ const FRESH_PERMILLE = 50
 export class LoopGuard {
   private readonly seen = new Set<string>()
   private readonly fresh: boolean[] = new Array<boolean>(WINDOW).fill(false)
-  private runes: string[] = []
+  private tail = ''
+  // Widths preserve the original per-delta code point boundaries, including
+  // surrogate halves delivered in separate deltas.
+  private readonly widths: number[] = []
   private grams = 0
   private next = 0
   private freshCount = 0
@@ -109,11 +119,15 @@ export class LoopGuard {
 
   write(text: string): boolean {
     if (this.tripped) return true
+    const buffer = this.tail + text
+    let start = 0
+    let end = this.tail.length
     for (const char of text) {
-      this.runes.push(char)
-      if (this.runes.length > GRAM * 4) this.runes = this.runes.slice(-GRAM)
-      if (this.runes.length < GRAM) continue
-      const gram = this.runes.slice(-GRAM).join('')
+      end += char.length
+      if (this.widths.length === GRAM) start += this.widths.shift()!
+      this.widths.push(char.length)
+      if (this.widths.length < GRAM) continue
+      const gram = buffer.slice(start, end)
       const isNew = !this.seen.has(gram)
       if (isNew) this.seen.add(gram)
       if (this.grams >= WINDOW && this.fresh[this.next]) this.freshCount--
@@ -126,6 +140,7 @@ export class LoopGuard {
         return true
       }
     }
+    this.tail = buffer.slice(start)
     return false
   }
 }

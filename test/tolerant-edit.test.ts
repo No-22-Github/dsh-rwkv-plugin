@@ -6,15 +6,16 @@ import { introducedSyntaxError } from '../src/syntax-check.ts'
 import { setFoldedUnreadPaths } from '../src/folded-read-guard.ts'
 import { applyTolerantEdit } from '../src/tolerant-edit.ts'
 
-test('tolerant-edit: catalog restores standard edit when edit_lines is excluded', () => {
-  const offered: DshToolSchema[] = ['read', 'edit', 'write', 'edit_lines'].map(name => ({
+test('tolerant-edit: retired tools stay hidden even if a stale host offers them', () => {
+  const offered: DshToolSchema[] = ['read', 'edit', 'write', 'edit_lines', 'todo_plan', 'todo_update', 'todo_write'].map(name => ({
     name, description: `${name}.`, parameters: { properties: { file_path: { type: 'string' } } },
   }))
-  const lineMode = buildCatalog(offered, { mode: 'mapped', names: 'dsh' }).map(t => t.dshName)
-  assert.deepEqual(lineMode.sort(), ['edit_lines', 'read', 'write'])
-
-  const tolerantMode = buildCatalog(offered, { mode: 'mapped', names: 'dsh', exclude: ['edit_lines'] }).map(t => t.dshName)
-  assert.deepEqual(tolerantMode.sort(), ['edit', 'read', 'write'])
+  for (const names of ['trained', 'dsh'] as const) {
+    const catalog = buildCatalog(offered, { mode: 'mapped', names })
+    assert.deepEqual(catalog.map(t => t.dshName).sort(), ['edit', 'read', 'write'])
+    const passthrough = buildCatalog(offered, { mode: 'passthrough', names })
+    assert.deepEqual(passthrough.map(t => t.dshName).sort(), ['edit', 'read', 'todo_write', 'write'])
+  }
 })
 
 test('tolerant-edit: exact matches pass through untouched, drifted indentation re-indents to tabs/spaces', () => {

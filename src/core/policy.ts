@@ -40,7 +40,7 @@ export const DUPLICATE_FAILED_RETRY_REMINDER = 'That tool call was rejected beca
 /** harness v26: the first repeat of a successful call gets one more decision with an edit hint. */
 export function duplicateRetryReminder(tools: readonly WireTool[]): string {
   let prompt = 'That tool call was rejected because it repeats a successful call; its result is already above. Do not call it again.\n'
-  const edits = ['edit', 'edit_lines', 'write'].flatMap(dsh => tools.filter(tool => tool.dshName === dsh).map(tool => tool.name))
+  const edits = ['edit', 'write'].flatMap(dsh => tools.filter(tool => tool.dshName === dsh).map(tool => tool.name))
   if (edits.length > 0) {
     prompt += `If the task asks to change a file you have already read, make the change now with ${edits.join(' or ')}, using the text already shown.\n`
   }
@@ -206,7 +206,7 @@ export function callKey(name: string, args: Args): string {
 }
 
 /** Tools that change workspace files, under their trained and DSH names. */
-const FILE_WRITERS = new Set(['edit_file', 'write_file', 'edit', 'edit_lines', 'write'])
+const FILE_WRITERS = new Set(['edit_file', 'write_file', 'edit', 'write'])
 
 /**
  * Shell commands that look like they change files or the environment: an
@@ -248,10 +248,8 @@ export interface TurnResult {
 export interface TurnState {
   /** The current turn's user request, for language choices. */
   readonly task: string
-  /** Workspace tool calls DSH executed in the current turn (excludes worklist bookkeeping). */
+  /** Workspace tool calls DSH executed in the current turn. */
   readonly steps: number
-  /** Consecutive worklist calls (`todo_plan`/`todo_update`) since the last workspace call. */
-  readonly consecutiveWorklistCalls: number
   readonly results: readonly TurnResult[]
   readonly successfulCalls: number
   /**
@@ -274,8 +272,6 @@ export interface TurnState {
   readonly consecutiveFailures: number
 }
 
-const BOOKKEEPING_TOOLS = new Set(['todo_plan', 'todo_update'])
-
 export function currentTurnStart(history: readonly HistoryItem[]): number {
   for (let index = history.length - 1; index >= 0; index--) {
     if (history[index]!.kind === 'user') return index
@@ -286,7 +282,7 @@ export function currentTurnStart(history: readonly HistoryItem[]): number {
 export interface TurnOptions {
   /**
    * First history item whose calls take part in the duplicate and failure
-   * gates. The relay and worklist modes reset them at each cut/checkpoint:
+   * gates. A fold can reset them at the cut because
    * earlier raw file reads were folded out, so re-reading a file slice after a
    * cut is not a repeated call. Workspace steps still count from the user
    * turn's start, so maxSteps is unchanged.
@@ -313,14 +309,13 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
   const perFileFailedEdits = new Map<string, number>()
   const results: TurnResult[] = []
   let workspaceSteps = 0
-  let consecutiveWorklistCalls = 0
   let successfulCalls = 0
   let lastCallKey = ''
   let lastCallOk = false
   let consecutiveFailedTool = ''
   let consecutiveFailures = 0
   const READ_TOOLS = new Set(['read', 'read_file'])
-  const EDIT_FAIL_TRACKERS = new Set(['edit', 'edit_file', 'edit_lines', 'write', 'write_file'])
+  const EDIT_FAIL_TRACKERS = new Set(['edit', 'edit_file', 'write', 'write_file'])
   for (let index = start; index < history.length; index++) {
     const item = history[index]!
     if (item.kind === 'call') {
@@ -339,13 +334,7 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
       file: '',
     }
     results.push({ name: item.name, ok: item.ok })
-    const isBookkeeping = BOOKKEEPING_TOOLS.has(calledName) || BOOKKEEPING_TOOLS.has(item.name)
-    if (isBookkeeping) {
-      consecutiveWorklistCalls++
-    } else {
-      workspaceSteps++
-      consecutiveWorklistCalls = 0
-    }
+    workspaceSteps++
     if (index < gateStart) continue
     if (item.ok) {
       if (mutating) {
@@ -374,15 +363,11 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
       const maskedInPlace = item.text.startsWith(FOLDED_OUTPUT_MARKER) || (options.maskedCallIds?.has(item.id) ?? false)
       if (!maskedInPlace) {
         successKeys.add(key)
-        if (!isBookkeeping) {
-          epochKeyCounts.set(key, (epochKeyCounts.get(key) ?? 0) + 1)
-          if (READ_TOOLS.has(calledName)) readKeys.set(key, file)
-        }
+        epochKeyCounts.set(key, (epochKeyCounts.get(key) ?? 0) + 1)
+        if (READ_TOOLS.has(calledName)) readKeys.set(key, file)
       }
-      if (!isBookkeeping) {
-        lastCallKey = maskedInPlace ? '' : key
-        lastCallOk = true
-      }
+      lastCallKey = maskedInPlace ? '' : key
+      lastCallOk = true
       failedEpochs.delete(key)
       failedEditFiles.delete(key)
       successfulCalls++
@@ -390,11 +375,9 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
       consecutiveFailures = 0
     } else {
       failedEpochs.set(key, successfulCalls)
-      if (!isBookkeeping) {
-        epochKeyCounts.set(key, (epochKeyCounts.get(key) ?? 0) + 1)
-        lastCallKey = key
-        lastCallOk = false
-      }
+      epochKeyCounts.set(key, (epochKeyCounts.get(key) ?? 0) + 1)
+      lastCallKey = key
+      lastCallOk = false
       if (EDIT_FAIL_TRACKERS.has(calledName) && file !== '') {
         failedEditFiles.set(key, file)
         const isFoldedGuardBlock = /folded out of the active context window|has not been read/i.test(item.text)
@@ -418,7 +401,6 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
   return {
     task: first?.kind === 'user' ? first.text : '',
     steps: workspaceSteps,
-    consecutiveWorklistCalls,
     results,
     successfulCalls,
     successKeys,

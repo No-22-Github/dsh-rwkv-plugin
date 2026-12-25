@@ -6,7 +6,7 @@
 
 import type { EditMissGuard } from './edit-miss-guard.ts'
 import { resolve } from 'node:path'
-import { sandboxPolicyFor } from '../core/edit-modes/shared.ts'
+import { sandboxPolicyFor } from '../dsh-host.ts'
 import { resolveTolerantEdit } from '../core/edit-modes/tolerant.ts'
 import {
   ensureExecWorkingDir,

@@ -29,7 +29,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 ### 运行时上下文、工具清单与日期行
 
 - **运行时上下文 5 留 2**（约 64 token，作为用户消息后的附注）：仅保留 `working-directory:current`和 `sandbox:policy`；删去 `approval:policy`、`harness:source`、`app:web-surface`。额外约束可写在设置的 `taskContract` 中，附于 System 块末尾。
-- **8 个基础工具**（`bash`、`read`、`write`、`edit`/`edit_lines`、`glob`、`grep`、`web_search`、`web_fetch`；开启 `worklist` 时追加 `todo_plan`/`todo_update`）：参数不走完整 JSON Schema，而是压平成一行占位说明（如 `{"file_path":"Path to read, …","offset":"optional number"}`）。`bash` 在 Windows 预设中禁用。
+- **8 个基础工具**（`bash`、`read`、`write`、`edit`、`glob`、`grep`、`web_search`、`web_fetch`）：参数不走完整 JSON Schema，而是压平成一行占位说明（如 `{"file_path":"Path to read, …","offset":"optional number"}`）。`bash` 在 Windows 预设中禁用。
 - **未挂载的 Standard 能力**：`AGENTS.md`（`agent-instructions`）、`time-context`、`apply_patch`、`read_image`、后台 `job`、`schedule`、`goal`、`skill`、`plan`、`ask_user_question`、`subagent`/`workflow`、`present`、插件管理与 DSH 内置压缩。
 - **当前日期行**（`currentDate`，设置默认开）：System 块末尾写 `Current date: YYYY-MM-DD (Zone, UTC+XX:XX).`，天级变化不破前缀缓存；开启时 `time-context` 不进历史，关闭时以 `Current time: <时间戳>.` 备注出现。`headless` 默认关闭（可传 `--current-date` 打开）以与训练数据对齐。
 
@@ -87,7 +87,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 1. **工具名纠正**：精确 → 忽略大小写 → 别名（`str_replace` → `edit`、`shell` → `bash`、`ls` → `glob`）与训练名（`read_file`/`write_file`/`edit_file`/`list_files`/`search_text`）自动映射；未知工具回传失败提示。
 2. **参数名纠正**：`path` → `file_path`、`old_text` → `old_string`、`query` → `pattern`、`start_line`/`end_line` → `offset`/`limit`；`web_search` 单串包成 `queries` 数组；`bash` 缺 `description` 时取命令首行补齐。
 3. **数值宽松**：`"5"` → `5`、`"true"` → `true`、`"6,412"` 去千分位；结构不符原样交工具报错。
-4. **重复成功调用**：参数排序后与本轮已成功调用完全一致时拦截；发生成功写操作（`edit_lines`/`edit`/`write` 或写文件类 `bash` 如重定向、`sed -i`、`tee`、`mv/cp/rm`、`git apply`、`pip install`）后重置计数。首次拦截给重试提示，第二次强制收尾。
+4. **重复成功调用**：参数排序后与本轮已成功调用完全一致时拦截；发生成功写操作（`edit`/`write` 或写文件类 `bash` 如重定向、`sed -i`、`tee`、`mv/cp/rm`、`git apply`、`pip install`）后重置计数。首次拦截给重试提示，第二次强制收尾。
 5. **重复失败调用**：与此前失败调用相同且期间无新成功结果时，直接强制收尾。
 6. **连续失败封禁**：同一工具连续失败 `2` 次（`maxConsecutiveFailures`）后拒绝再调，建议换工具或直接作答（`read` 失败会提示先 `glob`/`grep`）。
 7. **拦截上限**：单次请求内被拦超过 `3` 次，强制收尾。
@@ -106,7 +106,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 
 ### 双开关测模型原样能力
 
-设置 → RWKV Agent → 开发者中默认开启两个开关（**提示词拼装、`maxSteps`、未知工具失败、`loopGuard`、`toolNames: trained` 映射均不受开关影响**）：
+设置 → RWKV Agent → 开发者选项中默认开启两个开关（**提示词拼装、`maxSteps`、未知工具失败、`loopGuard`、`toolNames: trained` 映射均不受开关影响**）：
 
 | 开关 | 覆盖范围 | 关闭后行为 |
 |---|---|---|
@@ -124,7 +124,6 @@ node scripts/trace-stats.ts ~/.dsh/sessions/*/*/rwkv-trace.jsonl
 
 - **导出 JSONL 字段**：每行含 `records`（含重问与附带请求）、`text`（末次生成完整文本，按设置保留或清空历史思考）、`textWithThinks`（回填历史真实思考版本，记录完整时生成）、`stats`（兜底统计）。
 
-
 ## DSH 辅助请求
 
 适配器在构造 Agent 工具目录和折叠历史之前，按 `purpose` 分流。DSH 0.2.2-rc.3 有前三类，本地 DSH `39163dd30f` 还提供时间线报告。具体是否调用取决于宿主配置，插件的 headless 脚本默认禁用标题生成。
@@ -140,4 +139,4 @@ node scripts/trace-stats.ts ~/.dsh/sessions/*/*/rwkv-trace.jsonl
 
 每次只发一个推理请求，生成上限取宿主 `maxTokens` 与插件 `answerMaxTokens` 的较小值，宿主未指定时用后者。推理与正文共用预算。生成完成后去掉开头的思考块，正文作为单个文本块返回。截断返回 `max-tokens`，取消返回 `aborted`，不追加续写、协议重试或兜底回答。主对话的分阶段预算保持原样。
 
-会话 ID 用于路由和区分轨迹。辅助调用不读写 Relay 卡片、防盲改列表、编辑失败记录或主对话实时面板，不执行 Auto-fold。长摘要须由宿主提供适合模型窗口的输入，插件不自行裁掉历史。
+会话 ID 用于路由和区分轨迹。辅助调用不读写 防盲改列表、编辑失败记录或主对话实时面板，不执行 Auto-fold。长摘要须由宿主提供适合模型窗口的输入，插件不自行裁掉历史。

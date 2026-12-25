@@ -173,7 +173,7 @@ function fallbackLiveSnapshot(location: TraceLocation, session: string): LiveWir
   for (let i = records.length - 1; i >= 0; i--) {
     const rec = records[i]!
     if (rec.purpose !== undefined) continue
-    if (rec.stage !== 'decision' && rec.stage !== 'answer' && rec.stage !== 'card') continue
+    if (rec.stage !== 'decision' && rec.stage !== 'answer') continue
     if (typeof rec.prompt !== 'string') continue
     const rawOutput = rec.output ?? ''
     const strippedOutput = rec.prompt.endsWith('<think></think') && rawOutput.startsWith('<think></think')
@@ -205,7 +205,7 @@ function fallbackLiveSnapshot(location: TraceLocation, session: string): LiveWir
       outputTokens: countTokens(strippedOutput),
       ...(rec.fold === undefined ? {} : {
         fold: {
-          kind: rec.fold.kind as 'in-place' | 'stage-archive' | 'prior-turn' | 'worklist' | 'relay',
+          kind: rec.fold.kind as 'in-place' | 'stage-archive' | 'prior-turn',
           beforeTokens: rec.fold.beforeTokens,
           afterTokens: rec.fold.afterTokens,
           foldedTools: rec.fold.foldedTools,
