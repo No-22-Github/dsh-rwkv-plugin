@@ -30,6 +30,8 @@ export interface GenerateRequest {
    * them in `GenerateResult.tokenLogprobs`.
    */
   readonly logprobs?: boolean
+  /** Client-only loop detection for a native DSH edit decision. */
+  readonly editLoopGuard?: boolean
 }
 
 /** One generated token with its sampling logprob (behavior policy logp for IS/RL). */
@@ -169,7 +171,7 @@ export interface StreamState {
   text: string
   pending: string
   stop?: string
-  guard?: LoopGuard
+  guard?: Pick<LoopGuard, 'write'>
 }
 
 /**

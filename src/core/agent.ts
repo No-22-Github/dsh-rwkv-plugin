@@ -116,6 +116,7 @@ export interface HarnessConfig {
    */
   readonly guards: boolean
   readonly loopGuard?: boolean
+  readonly editLoopGuard?: boolean
   /** Duplicate gate mode when `guards` is true: 'epoch' (default), 'bounded', 'adjacent', or 'off'. */
   readonly duplicateGateMode?: DuplicateGateMode
   /** Per-step post-tool reminder mode in the current turn: 'current_turn' (default), 'failure_only', or 'none'. */
@@ -318,7 +319,10 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         hooks?.wireDelta?.(text)
       }
       : undefined
-    let result = await input.generator.generate(request, onDelta)
+    // A resume or forced closeout is not a fresh full-thinking decision.
+    const editLoopGuard = config.editLoopGuard && stage === 'decision' && hasOpenThink
+      && tools.some(tool => tool.name === 'edit' && tool.dshName === 'edit')
+    let result = await input.generator.generate(editLoopGuard ? { ...request, editLoopGuard: true } : request, onDelta)
     generations++
     let tokenLogprobs: TokenLogprob[] | undefined = result.tokenLogprobs === undefined ? undefined : [...result.tokenLogprobs]
     const collectLogprobs = (next: GenerateResult): void => {

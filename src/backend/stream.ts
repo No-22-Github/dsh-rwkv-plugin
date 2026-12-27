@@ -10,6 +10,7 @@ import {
   type StreamState,
   type TokenLogprob,
 } from './generator.ts'
+import { EditLoopGuard } from './edit-loop-guard.ts'
 import type { FinishReason } from '../core/parse.ts'
 
 export interface StreamChunkView {
@@ -26,6 +27,7 @@ export interface ReadStreamOptions {
   readonly stops: readonly string[]
   readonly maxTokens: number
   readonly loopGuard: boolean
+  readonly editLoopGuard?: boolean
   readonly onDelta?: (text: string) => void
   /** Ends the upstream request once a client stop or the loop guard fires. */
   readonly abort: () => void
@@ -71,7 +73,7 @@ export async function readCompletionStream(
   options: ReadStreamOptions,
 ): Promise<GenerateResult> {
   const state: StreamState = { text: '', pending: '' }
-  if (options.loopGuard) state.guard = new LoopGuard()
+  if (options.loopGuard) state.guard = options.editLoopGuard ? new EditLoopGuard() : new LoopGuard()
   let finish: FinishReason = 'unknown'
   let deltas = 0
   let promptTokens: number | undefined
@@ -123,6 +125,7 @@ export interface FinishCompletionOptions {
   readonly stops: readonly string[]
   readonly maxTokens: number
   readonly loopGuard: boolean
+  readonly editLoopGuard?: boolean
   readonly onDelta?: (text: string) => void
 }
 
@@ -151,7 +154,7 @@ function alignTokenLogprobs(tokens: readonly TokenLogprob[], text: string): read
  */
 export function finishCompletion(payload: CompletionPayload, options: FinishCompletionOptions): GenerateResult {
   const state: StreamState = { text: '', pending: '' }
-  if (options.loopGuard) state.guard = new LoopGuard()
+  if (options.loopGuard) state.guard = options.editLoopGuard ? new EditLoopGuard() : new LoopGuard()
   const ended = feedDelta(state, payload.text, options.stops, options.onDelta)
   let finish: FinishReason = finishOf(payload.finish)
   if (ended === 'stop') finish = 'stop'

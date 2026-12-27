@@ -134,6 +134,7 @@ export class LightningClient implements Generator {
         stops: request.stops,
         maxTokens: request.maxTokens,
         loopGuard: this.config.loopGuard ?? true,
+        editLoopGuard: request.editLoopGuard,
         ...onDelta ? { onDelta } : {},
         abort: () => controller.abort(),
       })

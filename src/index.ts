@@ -70,6 +70,7 @@ export interface Settings {
   currentDate: boolean
   timeZone: string
   loopGuard: boolean
+  editLoopGuard: boolean
   compressRequest: boolean
   outputRepairs: boolean
   editMissGuard: boolean
@@ -179,6 +180,8 @@ export const Config = z.object({
   timeZone: z.string().default('')
     .description('IANA time zone for the date line (e.g. Asia/Shanghai). Empty: this machine\'s zone.').volatile(),
   loopGuard: z.boolean().default(true).description('Client-side repetition cut-off.').volatile(),
+  editLoopGuard: z.boolean().default(false)
+    .description('Check old and new text separately for native full-thinking edit decisions.').volatile(),
   compressRequest: z.boolean().default(DEFAULT_COMPRESS_REQUEST)
     .description('Compress rwkv_lightning /v1/batch/completions JSON bodies >= 4 KB with gzip (level 1); requires a gateway or backend supporting gzip request decompression.').volatile(),
   outputRepairs: z.boolean().default(DEFAULT_HARNESS.outputRepairs)
@@ -257,6 +260,7 @@ function settingsOf(config: Config, ctx: Context): AdapterSettings {
       answerMaxTokens: config.answerMaxTokens.get(),
       sampling: resolveSampling(config.sampling.get()),
       outputRepairs: config.outputRepairs.get(),
+      ...config.editLoopGuard.get() ? { editLoopGuard: true } : {},
       guards: config.guards.get(),
       duplicateGateMode: config.duplicateGateMode.get(),
       reuseAnswerPrefix: config.reuseAnswerPrefix.get(),
