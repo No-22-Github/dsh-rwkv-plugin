@@ -30,8 +30,8 @@ export interface GenerateRequest {
    * them in `GenerateResult.tokenLogprobs`.
    */
   readonly logprobs?: boolean
-  /** Client-only loop detection for a fresh open-think continuation. */
-  readonly editLoopGuard?: boolean
+  /** Client-only loop detection for a fresh open-think continuation (`'action'` skips `</think>`). */
+  readonly editLoopGuard?: boolean | 'action'
 }
 
 /** One generated token with its sampling logprob (behavior policy logp for IS/RL). */

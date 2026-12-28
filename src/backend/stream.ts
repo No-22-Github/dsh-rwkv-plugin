@@ -27,7 +27,7 @@ export interface FinishCompletionOptions {
   readonly stops: readonly string[]
   readonly maxTokens: number
   readonly loopGuard: boolean
-  readonly editLoopGuard?: boolean
+  readonly editLoopGuard?: boolean | 'action'
   readonly onDelta?: (text: string) => void
 }
 
@@ -38,6 +38,7 @@ export interface ReadStreamOptions extends FinishCompletionOptions {
 
 function createStreamGuard(options: FinishCompletionOptions): StreamState['guard'] {
   if (!options.loopGuard) return undefined
+  if (options.editLoopGuard === 'action') return new EditLoopGuard('action')
   return options.editLoopGuard ? new EditLoopGuard() : new LoopGuard()
 }
 

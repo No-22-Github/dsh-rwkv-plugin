@@ -353,7 +353,12 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         result = { ...result, finish: 'length' }
         break
       }
-      const next = await input.generator.generate({ ...request, prompt: prompt + text, maxTokens: remaining }, onDelta)
+      const next = await input.generator.generate({
+        ...request,
+        prompt: prompt + text,
+        maxTokens: remaining,
+        ...editLoopGuard ? { editLoopGuard: true } : {},
+      }, onDelta)
       generations++
       collectLogprobs(next)
       text += next.text
@@ -366,7 +371,12 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     if (!chat && needsClose && !loopCutoff) {
       const closed = `${text.trimEnd()}\n</think>\n`
       onDelta?.('\n</think>\n')
-      const next = await input.generator.generate({ ...request, prompt: prompt + closed, maxTokens: THINK_CLOSE_TOKENS }, onDelta)
+      const next = await input.generator.generate({
+        ...request,
+        prompt: prompt + closed,
+        maxTokens: THINK_CLOSE_TOKENS,
+        ...config.editLoopGuard ? { editLoopGuard: 'action' as const } : {},
+      }, onDelta)
       generations++
       collectLogprobs(next)
       text = closed + next.text

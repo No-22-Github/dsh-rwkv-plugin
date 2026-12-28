@@ -122,21 +122,22 @@ test('native backends run a complete edit with identical wire requests and uncha
   assert.equal(bodies.length, 4)
 })
 
-test('resumes and non-open-think modes keep the original guard', async () => {
-  const flags: (boolean | undefined)[] = []
+test('resumes keep segmented guard, needsClose uses action guard, and non-open-think keeps default', async () => {
+  const flags: (boolean | 'action' | undefined)[] = []
   const config = { ...DEFAULT_HARNESS, thinking: 'full' as const, editLoopGuard: true }
   const generator = {
     async generate(request: GenerateRequest) {
       flags.push(request.editLoopGuard)
       if (flags.length === 1) return { text: '>See ', finish: 'stop' as const, stop: '</tool_call>' }
-      return { text: request.prompt.endsWith('<think') ? '>OK</think>Done.' : 'OK</think>Done.', finish: 'stop' as const }
+      if (flags.length === 2) return { text: 'more thought without closing', finish: 'length' as const }
+      return { text: request.prompt.endsWith('<think') ? '>OK</think>Done.' : '<tool_call>{"name":"edit","arguments":{"file_path":"sum.js","old_string":"a","new_string":"b"}}', finish: 'stop' as const }
     },
   }
   const base = { history, tools, config, generator }
   await decideStep(base)
-  assert.deepEqual(flags, [true, undefined])
+  assert.deepEqual(flags, [true, true, 'action'])
   await decideStep({ ...base, config: { ...config, thinking: 'auto' } })
-  assert.deepEqual(flags, [true, undefined, undefined])
+  assert.deepEqual(flags, [true, true, 'action', undefined])
 })
 
 test('segmented cuts keep the same prefix across SSE, JSON, whitespace and later stops', async () => {
@@ -190,4 +191,22 @@ test('split surrogate pairs have the same loop cutoff without emitting a danglin
     assert.equal(streamed.text, result.text)
     assert.equal(result.text, Buffer.from(result.text).toString())
   }
+})
+
+test('action mode permits post-close edit spans and catches numbered counter loops in prose/bash', () => {
+  const postCloseEdit = '<tool_call>' + JSON.stringify({
+    name: 'edit',
+    arguments: { file_path: 'sum.js', old_string: span, new_string: replacement },
+  })
+  assert.equal(finishCompletion({ text: postCloseEdit, finish: 'stop' }, options).finish, 'length')
+  assert.equal(finishCompletion({ text: postCloseEdit, finish: 'stop' }, { ...options, editLoopGuard: 'action' }).finish, 'stop')
+
+  const proseCounter = '>ok</think>' + Array.from({ length: 40 }, (_, i) => `Root cause ${i + 1}: constraint violation detected.\n`).join('')
+  assert.equal(finishCompletion({ text: proseCounter, finish: 'stop' }, enabled).finish, 'length')
+
+  const bashCounter = '>ok</think><tool_call>' + JSON.stringify({
+    name: 'bash',
+    arguments: { command: Array.from({ length: 40 }, (_, i) => `curl -s http://127.0.0.1:8080/proxy/${i + 1}\n`).join('') },
+  })
+  assert.equal(finishCompletion({ text: bashCounter, finish: 'stop' }, enabled).finish, 'length')
 })

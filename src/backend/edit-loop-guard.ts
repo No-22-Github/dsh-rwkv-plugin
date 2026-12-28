@@ -5,14 +5,16 @@ const MIN_WIDTH = 8
 const MAX_WIDTH = 512
 const MIN_REPEATS = 4
 const MIN_SPAN = 384
+const NUM_MIN_REPEATS = 8
+const NUM_MIN_SPAN = 640
 const TAIL_LIMIT = 8192
 const CHECKPOINT_STEP = 16
 
-function periodicSuffix(tail: string): boolean {
-  if (tail.length < MIN_SPAN) return false
-  const maxWidth = Math.min(MAX_WIDTH, Math.floor(tail.length / MIN_REPEATS))
+function periodicSuffix(tail: string, minRepeats = MIN_REPEATS, minSpan = MIN_SPAN): boolean {
+  if (tail.length < minSpan) return false
+  const maxWidth = Math.min(MAX_WIDTH, Math.floor(tail.length / minRepeats))
   for (let width = MIN_WIDTH; width <= maxWidth; width++) {
-    const count = Math.max(MIN_REPEATS, Math.ceil(MIN_SPAN / width))
+    const count = Math.max(minRepeats, Math.ceil(minSpan / width))
     if (count * width > tail.length || tail.at(-1) !== tail.at(-1 - width)) continue
     const unit = tail.slice(-width)
     if (tail.slice(-2 * width, -width) !== unit || !/[\p{L}\p{N}]/u.test(unit)) continue
@@ -21,20 +23,25 @@ function periodicSuffix(tail: string): boolean {
   return false
 }
 
-export function hasPeriodicLoop(text: string): boolean {
+export function hasPeriodicLoop(text: string, allowNumbered = true): boolean {
   const stripped = text.replace(/```[\s\S]*?```/g, '').replace(/~~~[\s\S]*?~~~/g, '')
   const tail = stripped.replace(/\s+/g, ' ').trimStart().slice(-TAIL_LIMIT)
   // A space may complete the final period, including at the first checkpoint.
-  return periodicSuffix(tail) || (tail.endsWith(' ') && periodicSuffix(tail.trimEnd()))
+  if (periodicSuffix(tail) || (tail.endsWith(' ') && periodicSuffix(tail.trimEnd()))) return true
+  if (!allowNumbered || tail.length < NUM_MIN_SPAN) return false
+  const numTail = tail.replace(/\d+/g, '#')
+  return periodicSuffix(numTail, NUM_MIN_REPEATS, NUM_MIN_SPAN)
+    || (numTail.endsWith(' ') && periodicSuffix(numTail.trimEnd(), NUM_MIN_REPEATS, NUM_MIN_SPAN))
 }
 
 /** Check normalized prefixes, never transport boundaries. Keep only a bounded suffix. */
 class PeriodicLoopGuard {
   private tail = ''
   private remaining = MIN_SPAN
+  private fileTool = false
 
   finish(): boolean {
-    return this.remaining !== CHECKPOINT_STEP && hasPeriodicLoop(this.tail)
+    return this.remaining !== CHECKPOINT_STEP && hasPeriodicLoop(this.tail, !this.fileTool)
   }
 
   write(char: string): boolean {
@@ -43,11 +50,16 @@ class PeriodicLoopGuard {
       char = ' '
     }
     this.tail += char
+    // Skip numbered-template detection for file-writing calls so legitimate
+    // numbered code/test fixtures inside edit/write are never false-positived.
+    if (!this.fileTool && this.tail.length <= 160 && /"name"\s*:\s*"(?:edit|write)(?:_file)?"/.test(this.tail)) {
+      this.fileTool = true
+    }
     // Never cut a surrogate pair at a checkpoint.
     if (--this.remaining > 0 || /[\uD800-\uDBFF]/.test(char)) return false
     this.remaining = CHECKPOINT_STEP
     this.tail = this.tail.slice(-TAIL_LIMIT)
-    return hasPeriodicLoop(this.tail)
+    return hasPeriodicLoop(this.tail, !this.fileTool)
   }
 }
 
@@ -61,6 +73,10 @@ export class EditLoopGuard {
   private previous = ''
   private highSurrogate = ''
   tripped = false
+
+  constructor(mode: 'think' | 'action' = 'think') {
+    if (mode === 'action') this.action = new PeriodicLoopGuard()
+  }
 
   finish(): boolean {
     this.tripped ||= this.action?.finish() ?? false
