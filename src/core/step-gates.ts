@@ -244,6 +244,16 @@ export type Gate =
   | { readonly type: 'duplicate-retry'; readonly receipt: Entry[] }
   | { readonly type: 'rejected'; readonly reason: 'unknown-tool' | 'blocked'; readonly receipt: Entry[] }
 
+export function fileFailureLimitReached(state: TurnState, name: string, args: Args): boolean {
+  if (name !== 'edit' && name !== 'write') return false
+  const file = targetFileSuffix(name, args)
+  let failures = 0
+  for (const [tracked, count] of state.perFileFailedEdits) {
+    if (sameTargetFile(tracked, file)) failures += count
+  }
+  return failures >= 5
+}
+
 export function gateToolCall(
   action: Extract<Action, { type: 'tool' }>,
   state: TurnState,
@@ -300,17 +310,8 @@ export function gateToolCall(
       const msg = state.successKeys.has(key) ? duplicateRetryReminder(tools) : DUPLICATE_FAILED_RETRY_REMINDER
       return duplicateRetryUsed ? blocked(msg) : { type: 'duplicate-retry', receipt: [{ role: 'user', text: msg }] }
     }
-    if (bounded && tool.dshName === 'edit') {
-      const file = targetFileSuffix(tool.dshName, args)
-      if (file !== '') {
-        let failedEdits = 0
-        for (const [tracked, count] of state.perFileFailedEdits) {
-          if (sameTargetFile(tracked, file)) failedEdits += count
-        }
-        if (failedEdits >= 5) {
-          return { type: 'closeout', reminder: state.successfulCalls > 0 ? DUPLICATE_ANSWER_REMINDER : DUPLICATE_FAILED_REMINDER }
-        }
-      }
+    if (bounded && fileFailureLimitReached(state, tool.dshName, args)) {
+      return { type: 'closeout', reminder: state.successfulCalls > 0 ? DUPLICATE_ANSWER_REMINDER : DUPLICATE_FAILED_REMINDER }
     }
   } else {
     if (isNoopEditCall(tool.dshName, args)) {
@@ -334,6 +335,7 @@ export function gateToolCall(
       return { type: 'closeout', reminder: state.successfulCalls > 0 ? DUPLICATE_ANSWER_REMINDER : DUPLICATE_FAILED_REMINDER }
     }
   }
+  // Writes retain the independent consecutive-failure limit across files.
   const boundedEditCovered = mode === 'bounded' && tool.dshName === 'edit'
   if (!boundedEditCovered && tool.name === state.consecutiveFailedTool && state.consecutiveFailures >= config.maxConsecutiveFailures) {
     const error = `tool "${tool.name}" blocked after ${state.consecutiveFailures} consecutive failures; choose a different tool or answer`

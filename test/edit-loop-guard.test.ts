@@ -27,7 +27,7 @@ function sse(parts: string[]): ReadableStream<Uint8Array> {
   })
 }
 
-test('edit guard permits a copied old span only with explicit opt-in', async () => {
+test('segmented loop guard permits a copied old span only with explicit opt-in', async () => {
   const stream = (active: boolean) => readCompletionStream(
     sse((call() + '</tool_call>').split('')), chunk => chunk as { delta: string },
     { ...options, ...active ? { editLoopGuard: true } : {}, abort() {} },
@@ -44,48 +44,33 @@ test('edit guard permits a copied old span only with explicit opt-in', async () 
   assert.equal(finishCompletion(payload, enabled).finish, 'stop')
 })
 
-test('chunking, escaped field names inside old text and JSON whitespace preserve the same cut', async () => {
-  const oldText = '"new_string":"\\path" 🚀 ' + span
-  const text = call(oldText, oldText + 'more').replace(',"new_string":', ',\n  "new_string"\t: ')
-  const boundary = text.indexOf('"new_string"\t')
-  assert.ok(boundary > 0)
-  for (const index of [1, 8, text.indexOf('\\"') + 1, text.indexOf('🚀') + 1, boundary, boundary + 5, boundary + 16, text.length]) {
-    let emitted = ''
-    const result = await readCompletionStream(
-      sse([text.slice(0, index), text.slice(index) + '</tool', '_call>ignored']),
-      data => data as { delta: string },
-      { ...enabled, onDelta: part => { emitted += part }, abort() {} },
-    )
-    assert.equal(result.finish, 'stop')
-    assert.equal(result.text, text)
-    assert.equal(emitted, text)
+test('chunking across </think>, reordered JSON fields, and write calls with repeated blocks succeed', async () => {
+  const reordered = '>Reorder fields.</think><tool_call>' +
+    JSON.stringify({ name: 'edit', arguments: { new_string: replacement, old_string: span, file_path: 'sum.js' } })
+  const writeCall = '>Write file.</think><tool_call>' +
+    JSON.stringify({ name: 'write', arguments: { file_path: 'sum.js', content: span + '\n// copy\n' + span } })
+  for (const text of [reordered, writeCall]) {
+    const closeIdx = text.indexOf('</think>')
+    for (const split of [closeIdx + 2, closeIdx + 5, closeIdx + 8, Math.floor(text.length / 2)]) {
+      let emitted = ''
+      const result = await readCompletionStream(
+        sse([text.slice(0, split), text.slice(split) + '</tool', '_call>ignored']),
+        data => data as { delta: string },
+        { ...enabled, onDelta: part => { emitted += part }, abort() {} },
+      )
+      assert.equal(result.finish, 'stop')
+      assert.equal(result.text, text)
+      assert.equal(emitted, text)
+    }
   }
 })
 
-test('other calls, invalid escapes, ambiguous prefixes and quoted examples still trip', () => {
-  for (const text of [
-    call().replace('"edit"', '"write"'),
-    call().replace('"edit"', '"edit","name":"edit"'),
-    call().replace('"sum.js"', '""'),
-    call().replace('"sum.js"', '"a\\x"'),
-    call().replace('"sum.js"', '["sum.js"]'),
-    call().replace('"old_string"', '"wrong"'),
-    call().replace('"new_string"', '"other"'),
-    call().replace('<tool_call>', 'Here is an example <tool_call>'),
-    call().replace('</think>', ''),
-    call().replace('>Change', '<think>Change'),
-    call().replace('>Change', '><think>Change'),
-    '>Quoted.</think><tool_call>' + JSON.stringify({ name: 'write', arguments: { content: call() } }),
-  ]) {
-    const payload = { text, finish: 'stop' }
-    assert.equal(finishCompletion(payload, options).finish, 'length')
-    assert.deepEqual(finishCompletion(payload, enabled), finishCompletion(payload, options))
-  }
-})
+test('genuine loops in <think> or after </think> still trip, and server caps/logprobs survive', () => {
+  const thinkLoop = '>' + 'I should check the file again. '.repeat(80) + '</think><tool_call>{}'
+  assert.equal(finishCompletion({ text: thinkLoop, finish: 'stop' }, enabled).finish, 'length')
 
-test('genuine loops on either side, server caps, stops and logprob alignment survive', () => {
-  const loop = 'repeat this text '.repeat(150)
-  for (const text of [call(loop), call(span, loop), call(span, replacement + replacement)]) {
+  const actionLoop = 'repeat this text '.repeat(40)
+  for (const text of [call(actionLoop), call(span, actionLoop)]) {
     assert.equal(finishCompletion({ text, finish: 'stop' }, enabled).finish, 'length')
     assert.equal(finishCompletion({ text, finish: 'stop' }, { ...enabled, loopGuard: false }).finish, 'stop')
   }
@@ -137,7 +122,7 @@ test('native backends run a complete edit with identical wire requests and uncha
   assert.equal(bodies.length, 4)
 })
 
-test('forced answers, thought resumes, missing edit tools and other thinking modes keep the original guard', async () => {
+test('resumes and non-open-think modes keep the original guard', async () => {
   const flags: (boolean | undefined)[] = []
   const config = { ...DEFAULT_HARNESS, thinking: 'full' as const, editLoopGuard: true }
   const generator = {
@@ -150,8 +135,59 @@ test('forced answers, thought resumes, missing edit tools and other thinking mod
   const base = { history, tools, config, generator }
   await decideStep(base)
   assert.deepEqual(flags, [true, undefined])
-  await decideStep({ ...base, config: { ...config, maxSteps: 0 } })
-  await decideStep({ ...base, tools: [] })
   await decideStep({ ...base, config: { ...config, thinking: 'auto' } })
-  assert.deepEqual(flags, [true, undefined, undefined, undefined, undefined])
+  assert.deepEqual(flags, [true, undefined, undefined])
+})
+
+test('segmented cuts keep the same prefix across SSE, JSON, whitespace and later stops', async () => {
+  for (const prefix of ['>ok</think>' + 'abcdefg \t\n'.repeat(47) + 'abcdefg ', '>' + 'a'.repeat(790)]) {
+    const text = prefix + 'more text</tool_call>'
+    const token = { token: prefix, logprob: -1 }
+    const result = finishCompletion({ text, tokenLogprobs: [token, { token: 'more', logprob: -2 }] }, enabled)
+    assert.equal(result.finish, 'length')
+    assert.equal(result.stop, undefined)
+    assert.deepEqual(result.tokenLogprobs, [token])
+    assert.equal(result.text, prefix)
+    for (const parts of [[text], text.split(''), [prefix.slice(0, -1), text.slice(prefix.length - 1)]]) {
+      let emitted = ''
+      const streamed = await readCompletionStream(sse(parts), data => data as { delta: string },
+        { ...enabled, onDelta: part => { emitted += part }, abort() {} })
+      assert.equal(streamed.finish, result.finish)
+      assert.equal(streamed.text, result.text)
+      assert.equal(emitted, result.text)
+    }
+  }
+})
+
+test('quoted tag examples stay in thinking and later JSON literals stay in the action', async () => {
+  const text = '>Example "</think>" and "literal </think> inside" ' + span + span + '</think>Done'
+  for (const parts of [[text], text.split('')]) {
+    const result = await readCompletionStream(sse(parts), data => data as { delta: string }, { ...enabled, abort() {} })
+    assert.equal(result.finish, 'length')
+  }
+  const action = call('</think>' + span, span).replace('Change', "I'll change")
+  assert.equal(finishCompletion({ text: action, finish: 'stop' }, enabled).finish, 'stop')
+})
+
+test('a final partial checkpoint includes held stop prefixes and does not depend on SSE boundaries', async () => {
+  const text = '>ok</think>!' + 'abcdefg<'.repeat(48)
+  const result = finishCompletion({ text, finish: 'stop' }, enabled)
+  assert.equal(result.finish, 'length')
+  assert.equal(result.text, text)
+  const streamed = await readCompletionStream(sse(text.split('')), data => data as { delta: string },
+    { ...enabled, abort() {} })
+  assert.equal(streamed.finish, result.finish)
+  assert.equal(streamed.text, text)
+})
+
+test('split surrogate pairs have the same loop cutoff without emitting a dangling high surrogate', async () => {
+  for (const text of ['>' + '😀'.repeat(850), '>ok</think>!' + 'a😀bcd😀'.repeat(60)]) {
+    const result = finishCompletion({ text, finish: 'stop' }, enabled)
+    const streamed = await readCompletionStream(sse(text.split('')), data => data as { delta: string },
+      { ...enabled, abort() {} })
+    assert.equal(result.finish, 'length')
+    assert.equal(streamed.finish, 'length')
+    assert.equal(streamed.text, result.text)
+    assert.equal(result.text, Buffer.from(result.text).toString())
+  }
 })

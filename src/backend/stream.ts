@@ -23,14 +23,27 @@ export interface StreamChunkView {
   readonly error?: string
 }
 
-export interface ReadStreamOptions {
+export interface FinishCompletionOptions {
   readonly stops: readonly string[]
   readonly maxTokens: number
   readonly loopGuard: boolean
   readonly editLoopGuard?: boolean
   readonly onDelta?: (text: string) => void
+}
+
+export interface ReadStreamOptions extends FinishCompletionOptions {
   /** Ends the upstream request once a client stop or the loop guard fires. */
   readonly abort: () => void
+}
+
+function createStreamGuard(options: FinishCompletionOptions): StreamState['guard'] {
+  if (!options.loopGuard) return undefined
+  return options.editLoopGuard ? new EditLoopGuard() : new LoopGuard()
+}
+
+// A provider stop beyond a local prefix cut is outside the retained text.
+function matchedStop(state: StreamState, ended: 'stop' | 'length' | undefined, serverStop?: string) {
+  return ended === 'length' && state.guard?.cutAt ? undefined : state.stop ?? serverStop
 }
 
 function finishOf(value: string | undefined): FinishReason {
@@ -72,27 +85,27 @@ export async function readCompletionStream(
   view: (data: unknown) => StreamChunkView,
   options: ReadStreamOptions,
 ): Promise<GenerateResult> {
-  const state: StreamState = { text: '', pending: '' }
-  if (options.loopGuard) state.guard = options.editLoopGuard ? new EditLoopGuard() : new LoopGuard()
+  const state: StreamState = { text: '', pending: '', guard: createStreamGuard(options) }
   let finish: FinishReason = 'unknown'
   let deltas = 0
   let promptTokens: number | undefined
   let completionTokens: number | undefined
   let serverStop: string | undefined
+  let ended: 'stop' | 'length' | undefined
   const result = (reason: FinishReason): GenerateResult => {
+    const stop = matchedStop(state, ended, serverStop)
     // rwkv_lightning may report "stop" after running into max_tokens.
     const generated = completionTokens ?? deltas
     const capped = reason !== 'cancelled' && options.maxTokens > 0 && generated >= options.maxTokens * 0.98
-      && state.stop === undefined && serverStop === undefined
+      && stop === undefined
     return {
       text: state.text,
       finish: capped ? 'length' : reason,
-      ...(state.stop ?? serverStop) === undefined ? {} : { stop: state.stop ?? serverStop },
+      ...stop === undefined ? {} : { stop },
       ...promptTokens === undefined ? {} : { promptTokens },
       completionTokens: completionTokens ?? deltas,
     }
   }
-  let ended: 'stop' | 'length' | undefined
   for await (const data of sseData(body)) {
     let parsed: unknown
     try {
@@ -113,20 +126,9 @@ export async function readCompletionStream(
     // abort issued inside it would surface as this request's error.
     if (ended !== undefined) break
   }
-  if (ended !== undefined) {
-    options.abort()
-    return result(ended)
-  }
-  flushPending(state, options.onDelta)
-  return result(finish)
-}
-
-export interface FinishCompletionOptions {
-  readonly stops: readonly string[]
-  readonly maxTokens: number
-  readonly loopGuard: boolean
-  readonly editLoopGuard?: boolean
-  readonly onDelta?: (text: string) => void
+  if (ended !== undefined) options.abort()
+  else ended = flushPending(state, options.onDelta)
+  return result(ended ?? finish)
 }
 
 /**
@@ -153,14 +155,10 @@ function alignTokenLogprobs(tokens: readonly TokenLogprob[], text: string): read
  * decoded text or the stop semantics of a step.
  */
 export function finishCompletion(payload: CompletionPayload, options: FinishCompletionOptions): GenerateResult {
-  const state: StreamState = { text: '', pending: '' }
-  if (options.loopGuard) state.guard = options.editLoopGuard ? new EditLoopGuard() : new LoopGuard()
-  const ended = feedDelta(state, payload.text, options.stops, options.onDelta)
-  let finish: FinishReason = finishOf(payload.finish)
-  if (ended === 'stop') finish = 'stop'
-  else if (ended === 'length') finish = 'length'
-  else flushPending(state, options.onDelta)
-  const stop = state.stop ?? payload.stop
+  const state: StreamState = { text: '', pending: '', guard: createStreamGuard(options) }
+  const ended = feedDelta(state, payload.text, options.stops, options.onDelta) ?? flushPending(state, options.onDelta)
+  const finish = ended ?? finishOf(payload.finish)
+  const stop = matchedStop(state, ended, payload.stop)
   const completionTokens = payload.completionTokens
     ?? (payload.tokenLogprobs === undefined ? undefined : payload.tokenLogprobs.length)
   const capped = ended === undefined

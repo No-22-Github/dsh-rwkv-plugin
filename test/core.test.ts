@@ -1113,3 +1113,29 @@ test('answer transition preserves earlier tool reminders only in prefix reuse mo
   assert.equal((await prompt(false)).split(marker).length - 1, 0)
   assert.equal((await prompt(true)).split(marker).length - 1, 3)
 })
+
+test('bounded per-file 5-failure cap applies to write across intervening reads', async () => {
+  const history: HistoryItem[] = [{ kind: 'user', text: 'Write app.py' }]
+  for (let i = 0; i < 5; i++) {
+    history.push(
+      { kind: 'call', id: `r${i}`, name: 'read', args: { file_path: 'app.py' } },
+      { kind: 'result', id: `r${i}`, name: 'read', ok: true, text: '1: x = 1' },
+      { kind: 'call', id: `w${i}`, name: 'write', args: { file_path: 'app.py', content: `def f(${i}:` } },
+      { kind: 'result', id: `w${i}`, name: 'write', ok: false, text: 'syntax error' },
+    )
+  }
+  const generator = new ScriptedGenerator([
+    '>try write again</think><tool_call>{"name":"write","arguments":{"file_path":"app.py","content":"def f(5:"}}',
+    '>done</think>Stopped after repeated syntax failures.',
+  ])
+  const result = await decideStep({
+    history,
+    tools: buildCatalog([
+      { name: 'read', description: '', parameters: { properties: { file_path: { type: 'string' } } } },
+      { name: 'write', description: '', parameters: { properties: { file_path: { type: 'string' }, content: { type: 'string' } } } },
+    ], { mode: 'mapped', names: 'dsh' }),
+    config: { ...harness, duplicateGateMode: 'bounded' },
+    generator,
+  })
+  assert.equal(result.decision.type, 'final')
+})

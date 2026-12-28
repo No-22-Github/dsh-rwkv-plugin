@@ -24,7 +24,7 @@ import { setFoldedUnreadPaths } from './folded-read-guard.ts'
 import { streamAuxiliary } from './auxiliary.ts'
 import { historyFromMessages } from './history.ts'
 import { liveWire } from './live-wire.ts'
-import type { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
+import { editGuardHooks, type EditGuardSettings } from './edit-modes/guards.ts'
 import { runtimeCwd } from './paths.ts'
 import {
   appendSessionTrace,
@@ -62,9 +62,7 @@ export interface ModelConfig {
   readonly historyEmptyThink?: boolean
 }
 
-export interface AdapterSettings {
-  readonly syntaxCycle?: import('./edit-modes/syntax-cycle.ts').SyntaxCycle
-  readonly missGuard?: EditMissGuard
+export interface AdapterSettings extends EditGuardSettings {
   readonly models: readonly ModelConfig[]
   readonly harness: HarnessConfig
   readonly toolMode: ToolMode
@@ -309,7 +307,6 @@ export class RwkvAdapter extends LlmAdapter {
       push({ type: 'text-delta', index: textIndex, text })
     }
     const cwd = runtimeCwd(history)
-    const { missGuard, syntaxCycle } = this.settings
     const writeTrace = (trace: GenerationTrace) => writeLine({ ...trace })
 
     let settled = false
@@ -324,12 +321,7 @@ export class RwkvAdapter extends LlmAdapter {
         ...sessionId ? { sessionId } : {},
         ...cwd !== undefined ? { cwd } : {},
         hooks: {
-          ...sessionId && syntaxCycle ? {
-            unchangedSyntaxCycle: recent => syntaxCycle.unchanged(sessionId, recent, cwd, options.signal),
-          } : {},
-          ...sessionId && missGuard ? {
-            unchangedEditMiss: args => missGuard.unchanged(sessionId, args, cwd, options.signal),
-          } : {},
+          ...editGuardHooks(this.settings, sessionId, cwd, options.signal),
           ...THINKING_SPEC[harness.thinking].emitsReasoning ? { reasoning: reasoningDelta } : {},
           text: textDelta,
           attempt: () => {

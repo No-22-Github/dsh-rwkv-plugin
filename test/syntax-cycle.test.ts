@@ -2,11 +2,17 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DEFAULT_HARNESS, decideStep, type GenerationTrace, type HarnessConfig } from '../src/core/agent.ts'
 import { analyzeTurn, type HistoryItem } from '../src/core/policy.ts'
+import { createEditGuards, editGuardHooks } from '../src/edit-modes/guards.ts'
+import { isFoldedUnreadPath, setFoldedUnreadPaths } from '../src/edit-modes/folded-read-guard.ts'
 import { SyntaxCycle } from '../src/edit-modes/syntax-cycle.ts'
 import { installEditModeHooks } from '../src/edit-modes/index.ts'
 import { buildCatalog } from '../src/core/tools.ts'
 
-const tools = buildCatalog(['read', 'write', 'edit'].map(name => ({ name, description: '', parameters: {} })),
+const tools = buildCatalog(['read', 'write', 'edit'].map(name => ({
+  name, description: '', parameters: { properties: {
+    file_path: { type: 'string' }, ...(name === 'write' ? { content: { type: 'string' } } : {}),
+  } },
+})),
   { mode: 'mapped', names: 'dsh' })
 const config: HarnessConfig = {
   ...DEFAULT_HARNESS, thinking: 'full', maxSteps: 30, duplicateGateMode: 'bounded',
@@ -194,4 +200,52 @@ test('disabled or incompatible controls, folded history and the final answer bud
     const result = await decision(history, verify, { postToolReminderMode: 'failure_only', worklist })
     assert.match(result.prompt, /same write twice/i)
   }
+})
+
+test('the fifth failed write suppresses retry hints without changing duplicate gate precedence', async () => {
+  const history = [user, ...[1, 2, 3, 4, 5].flatMap(i => pair(i))]
+  for (const text of [corrected, action('write', write)]) {
+    const result = await decision(history, async () => assert.fail('no proof needed at the cap'), {}, text)
+    assert.doesNotMatch(result.prompt, /same write twice/i)
+    assert.equal(result.traces[0]!.outcome, text === corrected ? 'closeout' : 'rejected blocked')
+    assert.equal(result.step.decision.type, 'final')
+    assert.deepEqual(result, await decision(history, undefined, {}, text))
+  }
+  const other = await decision(history, undefined, {}, action('write', { file_path: 'other.json', content: '{}' }))
+  assert.equal(other.traces[0]!.outcome, 'run')
+})
+
+test('host and step hooks share live switches and clear only the selected session', async () => {
+  let enabled = false
+  let mode: 'bounded' | 'adjacent' | 'off' = 'bounded'
+  const fs = {
+    resolve: async () => ({ displayPath: file_path, targetKey: file_path }),
+    readText: async () => before,
+  }
+  const guards = createEditGuards(() => fs, {
+    editMode: () => 'tolerant', guards: () => true, outputRepairs: () => true,
+    duplicateGateMode: () => mode, editMissGuard: () => enabled, syntaxCycleHint: () => enabled,
+  })
+  const hooks = (session?: string) => editGuardHooks(guards.active(), session, '/project')
+  assert.deepEqual(hooks('a'), {})
+  enabled = true
+  assert.deepEqual(hooks(), {})
+  assert.ok(hooks('a').unchangedSyntaxCycle)
+  assert.equal(guards.host.syntaxCycle(), guards.active().syntaxCycle)
+  const args = { file_path, old_string: 'missing text', new_string: 'fixed' }
+  for (const session of ['a', 'b']) {
+    guards.host.missGuard()!.remember(session, await fs.resolve(), before, args.old_string)
+    setFoldedUnreadPaths(session, [file_path])
+  }
+  guards.clear('a')
+  assert.equal(isFoldedUnreadPath('a', [file_path]), false)
+  assert.equal(isFoldedUnreadPath('b', [file_path]), true)
+  assert.equal(await hooks('a').unchangedEditMiss!(args), false)
+  assert.equal(await hooks('b').unchangedEditMiss!(args), true)
+  guards.clear('b')
+  mode = 'adjacent'
+  assert.equal(guards.host.syntaxCycle(), undefined)
+  assert.ok(hooks('a').unchangedEditMiss)
+  mode = 'off'
+  assert.deepEqual(hooks('a'), {})
 })

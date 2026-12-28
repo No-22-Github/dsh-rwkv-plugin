@@ -28,9 +28,7 @@ import {
   type ThinkingMode,
 } from './core/thinking.ts'
 import type { ToolMode, ToolNames } from './core/tools.ts'
-import { SyntaxCycle } from './edit-modes/syntax-cycle.ts'
-import { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
-import { setFoldedUnreadPaths } from './edit-modes/folded-read-guard.ts'
+import { createEditGuards } from './edit-modes/guards.ts'
 import { installEditModeHooks } from './edit-modes/index.ts'
 import { applyResultBudget } from './result-budget.ts'
 import { handleServerRoute, handleTraceRoute } from './routes.ts'
@@ -183,7 +181,7 @@ export const Config = z.object({
     .description('IANA time zone for the date line (e.g. Asia/Shanghai). Empty: this machine\'s zone.').volatile(),
   loopGuard: z.boolean().default(true).description('Client-side repetition cut-off.').volatile(),
   editLoopGuard: z.boolean().default(false)
-    .description('Check old and new text separately for native full-thinking edit decisions.').volatile(),
+    .description('Use periodic repetition detection after the thinking block in open-think generations.').volatile(),
   compressRequest: z.boolean().default(DEFAULT_COMPRESS_REQUEST)
     .description('Compress rwkv_lightning /v1/batch/completions JSON bodies >= 4 KB with gzip (level 1); requires a gateway or backend supporting gzip request decompression.').volatile(),
   outputRepairs: z.boolean().default(DEFAULT_HARNESS.outputRepairs)
@@ -308,13 +306,15 @@ export function apply(ctx: Context, config: Config): void {
     + ` presencePenalty=${sampling.presencePenalty} frequencyPenalty=${sampling.frequencyPenalty} penaltyDecay=${sampling.penaltyDecay}`
     + `${config.recordTokenLogprobs.get() ? ' recordTokenLogprobs=on' : ''}`,
   )
-  const misses = new EditMissGuard(() => ctx.get('fs'))
-  const missGuard = () => config.editMissGuard.get() && config.guards.get() && config.outputRepairs.get()
-    && config.editMode.get() === 'tolerant' && config.duplicateGateMode.get() !== 'off' ? misses : undefined
-  const cycles = new SyntaxCycle(() => ctx.get('fs'))
-  const syntaxCycle = () => config.syntaxCycleHint.get() && config.guards.get() && config.outputRepairs.get()
-    && config.editMode.get() === 'tolerant' && config.duplicateGateMode.get() === 'bounded' ? cycles : undefined
-  const adapter = new RwkvAdapter(() => ({ ...settingsOf(config, ctx), missGuard: missGuard(), syntaxCycle: syntaxCycle() }))
+  const editGuards = createEditGuards(() => ctx.get('fs'), {
+    guards: () => config.guards.get(),
+    outputRepairs: () => config.outputRepairs.get(),
+    editMode: () => config.editMode.get(),
+    duplicateGateMode: () => config.duplicateGateMode.get(),
+    editMissGuard: () => config.editMissGuard.get(),
+    syntaxCycleHint: () => config.syntaxCycleHint.get(),
+  })
+  const adapter = new RwkvAdapter(() => ({ ...settingsOf(config, ctx), ...editGuards.active() }))
   ctx.llm.registerAdapter(config.providers, adapter)
   installSubagent(ctx, config)
   installCompactionGuard(ctx, config.providers)
@@ -324,9 +324,7 @@ export function apply(ctx: Context, config: Config): void {
   ;(ctx as unknown as { provide: (service: string, value: unknown) => void }).provide(
     'rwkvSessionCleanup',
     async (sessionId: string): Promise<void> => {
-      cycles.clear(sessionId)
-      misses.clear(sessionId)
-      setFoldedUnreadPaths(sessionId, [])
+      editGuards.clear(sessionId)
       await flushAndEvictSessionTrace(sessionId)
     },
   )
@@ -338,12 +336,8 @@ export function apply(ctx: Context, config: Config): void {
   })
   // Edit-mode host hooks (`tolerant` / `literal` + live `editMode` sync).
   installEditModeHooks(ctx, {
-    syntaxCycle,
-    missGuard,
+    ...editGuards.host,
     providers: () => config.providers,
-    editMode: () => config.editMode.get(),
-    outputRepairs: () => config.outputRepairs.get(),
-    guards: () => config.guards.get(),
     editHints: () => config.tolerantEditHints.get(),
   })
   // Server model list and state list / upload / delete for the settings page, behind the /api

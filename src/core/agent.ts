@@ -47,6 +47,7 @@ import { reconstructOutput, renderPrompt, systemPrompt, type Entry, type Thinkin
 import { DEFAULT_HISTORY_EMPTY_THINK, DEFAULT_THINKING, THINKING_SPEC } from './thinking.ts'
 import {
   describeAction,
+  fileFailureLimitReached,
   gateToolCall,
   rawFinal,
   ThinkSplitter,
@@ -322,9 +323,9 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         hooks?.wireDelta?.(text)
       }
       : undefined
-    // A resume or forced closeout is not a fresh full-thinking decision.
-    const editLoopGuard = config.editLoopGuard && stage === 'decision' && hasOpenThink
-      && tools.some(tool => tool.name === 'edit' && tool.dshName === 'edit')
+    // Use segmented loop guard (sliding window in <think>, periodic suffix after </think>)
+    // on fresh open-think generations when opted in.
+    const editLoopGuard = Boolean(config.editLoopGuard && hasOpenThink)
     let result = await input.generator.generate(editLoopGuard ? { ...request, editLoopGuard: true } : request, onDelta)
     generations++
     let tokenLogprobs: TokenLogprob[] | undefined = result.tokenLogprobs === undefined ? undefined : [...result.tokenLogprobs]
@@ -575,11 +576,14 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   // Substitute only the latest generic error echo, after the ordinary fold
   // and step limit. A shorter reminder never changes the visibility window.
   const latest = visibleHistory.at(-1)
+  const latestCall = visibleHistory.at(-2)
   if (hooks?.unchangedSyntaxCycle && latest?.kind === 'result' && latest.name === 'write' && !latest.ok
       && config.guards && config.outputRepairs && config.duplicateGateMode === 'bounded'
       && !stepFoldEvent && postToolReminderMode !== 'none'
       && ['read', 'write'].every(name => tools.some(t => t.name === name && t.dshName === name))
       && visibleHistory.length >= 9 && visibleHistory.slice(-8).every((item, i) => item === input.history.at(i - 8))
+      && latestCall?.kind === 'call' && latestCall.name === 'write'
+      && !fileFailureLimitReached(state, latestCall.name, latestCall.args)
       && await hooks.unchangedSyntaxCycle(input.history)) {
     const last = base.at(-1)!
     const text = 'You tried the same write twice. The file is unchanged. Fix the syntax in the proposed content before retrying. Use the read above.'

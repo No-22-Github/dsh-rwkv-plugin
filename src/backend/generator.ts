@@ -30,7 +30,7 @@ export interface GenerateRequest {
    * them in `GenerateResult.tokenLogprobs`.
    */
   readonly logprobs?: boolean
-  /** Client-only loop detection for a native DSH edit decision. */
+  /** Client-only loop detection for a fresh open-think continuation. */
   readonly editLoopGuard?: boolean
 }
 
@@ -171,7 +171,11 @@ export interface StreamState {
   text: string
   pending: string
   stop?: string
-  guard?: Pick<LoopGuard, 'write'>
+  guard?: {
+    write(text: string): boolean
+    cutAt?(text: string): number | undefined
+    finish?(): boolean
+  }
 }
 
 /**
@@ -187,24 +191,31 @@ export function feedDelta(
   state.pending += delta
   const { safe, tail, stop } = splitAtStop(state.pending, stops)
   state.pending = tail
-  if (safe !== '') {
-    state.text += safe
-    onDelta?.(safe)
-  }
+  if (emitSafe(state, safe, onDelta)) return 'length'
   if (stop !== undefined) {
     state.stop = stop
     return 'stop'
   }
-  if (state.guard?.write(safe)) return 'length'
+  // Legacy guards retain their whole-delta emission and stop priority.
+  if (!state.guard?.cutAt && state.guard?.write(safe)) return 'length'
   return undefined
 }
 
-export function flushPending(state: StreamState, onDelta?: (text: string) => void): void {
-  if (state.pending !== '') {
-    state.text += state.pending
-    onDelta?.(state.pending)
-    state.pending = ''
+function emitSafe(state: StreamState, safe: string, onDelta?: (text: string) => void): boolean {
+  const cut = state.guard?.cutAt?.(safe)
+  const kept = cut === undefined ? safe : safe.slice(0, cut)
+  if (kept !== '') {
+    state.text += kept
+    onDelta?.(kept)
   }
+  return cut !== undefined
+}
+
+export function flushPending(state: StreamState, onDelta?: (text: string) => void): 'length' | undefined {
+  const pending = state.pending
+  state.pending = ''
+  if (emitSafe(state, pending, onDelta) || state.guard?.finish?.()) return 'length'
+  return undefined
 }
 
 export async function responseError(response: Response, secret?: string): Promise<BackendError> {
