@@ -164,6 +164,7 @@ export interface WorklistTrace {
 }
 
 export interface StepHooks {
+  unchangedSyntaxCycle?(history: readonly HistoryItem[]): Promise<boolean>
   unchangedEditMiss?(args: Record<string, unknown>): Promise<boolean>
   reasoning?(delta: string): void
   text?(delta: string): void
@@ -241,6 +242,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   let worklistTrace: WorklistTrace | undefined
   let stepFoldEvent: ContextFoldEvent | undefined
   let foldTraced = false
+  let syntaxReminder: Entry | undefined
   let attemptIndex = 0
 
   const generate = async (
@@ -270,6 +272,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         { role: 'system', text: system },
         ...transcriptEntries(input.history, { tools, postToolReminder: reminder, postToolReminderMode }),
       ]
+      if (syntaxReminder) fullEntries[fullEntries.length - 1] = syntaxReminder
       const fullPrompt = renderPrompt(fullEntries, {
         thinking: config.thinking,
         historyEmptyThink: false,
@@ -425,6 +428,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   })
 
   let state = analyzeTurn(input.history)
+  let visibleHistory = input.history
   let base: Entry[]
   if (config.worklist !== undefined) {
     const { entries, fold } = worklistEntries(input.history, {
@@ -439,6 +443,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
       ...config.worklist,
     })
+    visibleHistory = fold.items
     foldedUnread = fold.foldedUnread
     stepFoldEvent = fold.foldEvent
     worklistTrace = {
@@ -566,6 +571,25 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   }
 
   if (state.steps >= config.maxSteps) return answerStage(base, [])
+
+  // Substitute only the latest generic error echo, after the ordinary fold
+  // and step limit. A shorter reminder never changes the visibility window.
+  const latest = visibleHistory.at(-1)
+  if (hooks?.unchangedSyntaxCycle && latest?.kind === 'result' && latest.name === 'write' && !latest.ok
+      && config.guards && config.outputRepairs && config.duplicateGateMode === 'bounded'
+      && !stepFoldEvent && postToolReminderMode !== 'none'
+      && ['read', 'write'].every(name => tools.some(t => t.name === name && t.dshName === name))
+      && visibleHistory.length >= 9 && visibleHistory.slice(-8).every((item, i) => item === input.history.at(i - 8))
+      && await hooks.unchangedSyntaxCycle(input.history)) {
+    const last = base.at(-1)!
+    const text = 'You tried the same write twice. The file is unchanged. Fix the syntax in the proposed content before retrying. Use the read above.'
+    const saved = countTokens(`User: ${last.text}\n\n`) - countTokens(`User: ${text}\n\n`)
+    if (last.role === 'user' && saved > 0) {
+      syntaxReminder = { role: 'user', text }
+      base[base.length - 1] = syntaxReminder
+      if (worklistTrace) worklistTrace = { ...worklistTrace, promptTokens: worklistTrace.promptTokens - saved }
+    }
+  }
 
   const extra: Entry[] = []
   const decisionOutputs: string[] = []

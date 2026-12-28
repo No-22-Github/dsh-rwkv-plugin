@@ -28,6 +28,7 @@ import {
   type ThinkingMode,
 } from './core/thinking.ts'
 import type { ToolMode, ToolNames } from './core/tools.ts'
+import { SyntaxCycle } from './edit-modes/syntax-cycle.ts'
 import { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
 import { setFoldedUnreadPaths } from './edit-modes/folded-read-guard.ts'
 import { installEditModeHooks } from './edit-modes/index.ts'
@@ -74,6 +75,7 @@ export interface Settings {
   compressRequest: boolean
   outputRepairs: boolean
   editMissGuard: boolean
+  syntaxCycleHint: boolean
   tolerantEditHints: boolean
   bashLogHygiene: boolean
   guards: boolean
@@ -188,6 +190,8 @@ export const Config = z.object({
     .description('Fix near-miss output: parser repairs, tool name / argument aliases, scalar coercion, and DSH value repairs. Off: exact protocol form only, arguments reach DSH as written.').volatile(),
   editMissGuard: z.boolean().default(false)
     .description('Re-ask once for an unchanged failed old_string in tolerant mode. Requires guards and output repairs.').volatile(),
+  syntaxCycleHint: z.boolean().default(false)
+    .description('Replace the repeated write error reminder after a verified unchanged read and syntax refusal cycle in bounded tolerant mode.').volatile(),
   tolerantEditHints: z.boolean().default(false)
     .description('Opt-in pre-loop tolerant edit hygiene: unnumbered closest-region excerpts on misses, up to 3 +/-1-line unnumbered anchor snippets on multi-match ambiguities, and safe partial line-number prefix stripping.').volatile(),
   bashLogHygiene: z.boolean().default(false)
@@ -307,7 +311,10 @@ export function apply(ctx: Context, config: Config): void {
   const misses = new EditMissGuard(() => ctx.get('fs'))
   const missGuard = () => config.editMissGuard.get() && config.guards.get() && config.outputRepairs.get()
     && config.editMode.get() === 'tolerant' && config.duplicateGateMode.get() !== 'off' ? misses : undefined
-  const adapter = new RwkvAdapter(() => ({ ...settingsOf(config, ctx), missGuard: missGuard() }))
+  const cycles = new SyntaxCycle(() => ctx.get('fs'))
+  const syntaxCycle = () => config.syntaxCycleHint.get() && config.guards.get() && config.outputRepairs.get()
+    && config.editMode.get() === 'tolerant' && config.duplicateGateMode.get() === 'bounded' ? cycles : undefined
+  const adapter = new RwkvAdapter(() => ({ ...settingsOf(config, ctx), missGuard: missGuard(), syntaxCycle: syntaxCycle() }))
   ctx.llm.registerAdapter(config.providers, adapter)
   installSubagent(ctx, config)
   installCompactionGuard(ctx, config.providers)
@@ -317,6 +324,7 @@ export function apply(ctx: Context, config: Config): void {
   ;(ctx as unknown as { provide: (service: string, value: unknown) => void }).provide(
     'rwkvSessionCleanup',
     async (sessionId: string): Promise<void> => {
+      cycles.clear(sessionId)
       misses.clear(sessionId)
       setFoldedUnreadPaths(sessionId, [])
       await flushAndEvictSessionTrace(sessionId)
@@ -330,6 +338,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   // Edit-mode host hooks (`tolerant` / `literal` + live `editMode` sync).
   installEditModeHooks(ctx, {
+    syntaxCycle,
     missGuard,
     providers: () => config.providers,
     editMode: () => config.editMode.get(),

@@ -63,6 +63,7 @@ export interface ModelConfig {
 }
 
 export interface AdapterSettings {
+  readonly syntaxCycle?: import('./edit-modes/syntax-cycle.ts').SyntaxCycle
   readonly missGuard?: EditMissGuard
   readonly models: readonly ModelConfig[]
   readonly harness: HarnessConfig
@@ -308,7 +309,7 @@ export class RwkvAdapter extends LlmAdapter {
       push({ type: 'text-delta', index: textIndex, text })
     }
     const cwd = runtimeCwd(history)
-    const missGuard = this.settings.missGuard
+    const { missGuard, syntaxCycle } = this.settings
     const writeTrace = (trace: GenerationTrace) => writeLine({ ...trace })
 
     let settled = false
@@ -323,6 +324,9 @@ export class RwkvAdapter extends LlmAdapter {
         ...sessionId ? { sessionId } : {},
         ...cwd !== undefined ? { cwd } : {},
         hooks: {
+          ...sessionId && syntaxCycle ? {
+            unchangedSyntaxCycle: recent => syntaxCycle.unchanged(sessionId, recent, cwd, options.signal),
+          } : {},
           ...sessionId && missGuard ? {
             unchangedEditMiss: args => missGuard.unchanged(sessionId, args, cwd, options.signal),
           } : {},

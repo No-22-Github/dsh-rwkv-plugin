@@ -4,6 +4,7 @@
 // auto-reindent + dual-anchor sliding-window guard), `folded-read-guard.ts`, and
 // `syntax-check.ts` (pre-write incremental syntax validation) on standard `edit`.
 
+import type { SyntaxCycle } from './syntax-cycle.ts'
 import type { EditMissGuard } from './edit-miss-guard.ts'
 import { resolve } from 'node:path'
 import { sandboxPolicyFor } from '../dsh-host.ts'
@@ -33,6 +34,7 @@ interface FsLike {
 }
 
 interface ExecLike {
+  readonly callId?: string
   readonly name: string
   readonly arguments: unknown
   readonly parent?: unknown
@@ -48,6 +50,7 @@ interface ToolResultLike {
 }
 
 export interface TolerantEditOptions {
+  readonly syntaxCycle?: () => SyntaxCycle | undefined
   readonly missGuard?: () => EditMissGuard | undefined
   readonly providers: () => readonly string[]
   readonly enabled: () => boolean
@@ -128,10 +131,12 @@ export function applyTolerantEdit(ctx: unknown, options: TolerantEditOptions): v
           ? await introducedSyntaxError(existingBefore, wargs.content, target.displayPath)
           : (await syntaxError(wargs.content, target.displayPath)) || undefined
         if (broken !== undefined) {
-          return errorResult(
+          const result = errorResult(
             `Your write to ${target.displayPath} was NOT applied: it contains a syntax error (${broken}). `
             + 'Fix content (check parentheses, braces, quotes, indentation, and column structure) and try again.',
           )
+          options.syntaxCycle?.()?.remember(sessionIdOfExec(exec), exec.callId, wargs, target, existingBefore, result.content[0]!.text!)
+          return result
         }
       }
       return next()

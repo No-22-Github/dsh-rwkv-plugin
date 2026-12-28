@@ -7,6 +7,7 @@ import { usesTolerantEditHook } from '../core/edit-modes/index.ts'
 import { applyTolerantEdit, type TolerantEditOptions } from './tolerant.ts'
 
 export interface EditModeHostHooksOptions {
+  readonly syntaxCycle?: TolerantEditOptions['syntaxCycle']
   readonly missGuard?: TolerantEditOptions['missGuard']
   readonly providers: () => readonly string[]
   readonly editMode: () => EditMode
@@ -17,6 +18,7 @@ export interface EditModeHostHooksOptions {
 
 export function installEditModeHooks(ctx: unknown, options: EditModeHostHooksOptions): void {
   applyTolerantEdit(ctx, {
+    syntaxCycle: options.syntaxCycle,
     missGuard: options.missGuard,
     providers: options.providers,
     enabled: () => usesTolerantEditHook(options.editMode()),
