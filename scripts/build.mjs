@@ -11,15 +11,20 @@
 // or from this package's own devDependencies.
 
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const dshRoot = resolve(process.env.DSH_ROOT ?? join(root, '../deepseek-harness'))
+const dshCandidates = [
+  ...(process.env.DSH_ROOT ? [resolve(process.env.DSH_ROOT)] : []),
+  resolve(root, '../app'),
+  resolve(root, '../upstream'),
+  resolve(root, '../deepseek-harness'),
+].filter(p => existsSync(join(p, 'package.json')))
 
 function loadEsbuild() {
-  for (const base of [join(root, 'package.json'), join(dshRoot, 'package.json')]) {
+  for (const base of [join(root, 'package.json'), ...dshCandidates.map(d => join(d, 'package.json'))]) {
     const require = createRequire(base)
     try {
       return require('esbuild')

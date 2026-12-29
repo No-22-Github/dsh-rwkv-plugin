@@ -5,7 +5,12 @@
     "moduleResolution": "nodenext",
     "lib": ["es2023", "dom", "dom.iterable"],
     "types": ["node"],
-    "typeRoots": ["../deepseek-harness/node_modules/@types"],
+    "typeRoots": [
+      "../app/node_modules/@types",
+      "../upstream/node_modules/@types",
+      "../deepseek-harness/node_modules/@types",
+      "./node_modules/@types"
+    ],
     "jsx": "react-jsx",
     "strict": true,
     "noUncheckedIndexedAccess": true,

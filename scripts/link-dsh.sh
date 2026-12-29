@@ -5,7 +5,15 @@
 # --patch overlay by absolute path. A profile install (`dsh plugin add`)
 # resolves these as peers and does not need it.
 set -euo pipefail
-DSH_ROOT="${DSH_ROOT:-$(cd "$(dirname "$0")/../../deepseek-harness" && pwd)}"
+if [[ -z "${DSH_ROOT:-}" ]]; then
+  for cand in "$(dirname "$0")/../../app" "$(dirname "$0")/../../upstream" "$(dirname "$0")/../../deepseek-harness"; do
+    if [[ -d "$cand/packages" ]]; then
+      DSH_ROOT="$(cd "$cand" && pwd)"
+      break
+    fi
+  done
+fi
+: "${DSH_ROOT:?DSH_ROOT not found (checked ../app, ../upstream, ../deepseek-harness)}"
 cd "$(dirname "$0")/.."
 mkdir -p node_modules/@deepseek-ai
 link() { ln -sfn "$DSH_ROOT/$2" "node_modules/@deepseek-ai/$1"; echo "@deepseek-ai/$1 -> $DSH_ROOT/$2"; }
