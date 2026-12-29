@@ -89,3 +89,7 @@ node scripts/smoke.ts lightning http://<host>:<port> <model-id> --adapter <adapt
 - 删除 `relayBudgetTokens`、`relayCardMaxTokens`、`worklistMinFoldTokens`、`worklistImmediatePriorFold`、`worklistInPlaceMask`。Auto-Fold V2 继续使用已有的 `worklistBudgetTokens` 等预算参数。
 
 插件不再读取交接卡和清单状态。升级不会清理已有会话文件。
+
+### Verify a local host checkout
+
+Set `DSH_ROOT` to a prepared DSH checkout. Run `bash scripts/link-dsh.sh --missing` to create missing links without replacing existing packages. Run `bash scripts/link-dsh.sh --check` for a read-only check. Both commands report conflicting links. Run `npm run typecheck` and `npm test` after linking.

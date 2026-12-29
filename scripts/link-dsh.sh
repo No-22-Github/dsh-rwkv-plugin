@@ -14,9 +14,29 @@ if [[ -z "${DSH_ROOT:-}" ]]; then
   done
 fi
 : "${DSH_ROOT:?DSH_ROOT not found (checked ../app, ../upstream, ../deepseek-harness)}"
+DSH_ROOT="$(cd "$DSH_ROOT" && pwd)"
 cd "$(dirname "$0")/.."
-mkdir -p node_modules/@deepseek-ai
-link() { ln -sfn "$DSH_ROOT/$2" "node_modules/@deepseek-ai/$1"; echo "@deepseek-ai/$1 -> $DSH_ROOT/$2"; }
+mode="${1:---link}"
+case "$mode" in
+  --check|--missing|--link) ;;
+  *) echo "usage: link-dsh.sh [--check|--missing|--link]" >&2; exit 2 ;;
+esac
+ensure_link() {
+  local source="$1" dest="$2"
+  [[ -d "$source" ]] || { echo "Missing host package: $source" >&2; return 1; }
+  if [[ "$source" -ef "$dest" ]]; then return 0; fi
+  if [[ "$mode" == --check || ( "$mode" == --missing && ( -e "$dest" || -L "$dest" ) ) ]]; then
+    echo "Missing or mismatched link: $dest -> $source" >&2
+    return 1
+  fi
+  if [[ -e "$dest" && ! -L "$dest" ]]; then
+    echo "Refusing to replace installed package: $dest" >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "$dest")"
+  ln -sfn "$source" "$dest"
+}
+link() { ensure_link "$DSH_ROOT/$2" "node_modules/@deepseek-ai/$1"; echo "@deepseek-ai/$1 -> $DSH_ROOT/$2"; }
 link cordis vendor/cordis
 link cordis-plugin-loader vendor/loader
 link schemastery vendor/schemastery
@@ -35,12 +55,11 @@ react_pkg="$(ls -d "$DSH_ROOT"/node_modules/.pnpm/react@*/node_modules/react 2>/
 react_types="$(ls -d "$DSH_ROOT"/node_modules/.pnpm/@types+react@*/node_modules/@types/react 2>/dev/null | tail -1 || true)"
 csstype_pkg="$(ls -d "$DSH_ROOT"/node_modules/.pnpm/csstype@*/node_modules/csstype 2>/dev/null | tail -1 || true)"
 if [[ -n "$react_pkg" ]]; then
-  ln -sfn "$react_pkg" node_modules/react
+  ensure_link "$react_pkg" node_modules/react
 fi
 if [[ -n "$react_types" ]]; then
-  mkdir -p node_modules/@types
-  ln -sfn "$react_types" node_modules/@types/react
+  ensure_link "$react_types" node_modules/@types/react
 fi
 if [[ -n "$csstype_pkg" ]]; then
-  ln -sfn "$csstype_pkg" node_modules/csstype
+  ensure_link "$csstype_pkg" node_modules/csstype
 fi
