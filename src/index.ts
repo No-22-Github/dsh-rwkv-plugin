@@ -107,7 +107,7 @@ const Model = z.object({
   id: z.string().required().description('Model id selected in DSH (provider/model route).'),
   name: z.string().description('Display name.'),
   backend: z.union(['lightning', 'irwkv', 'openai']).required().description('lightning = rwkv_lightning CUDA /v1/batch/completions; irwkv = iRWKV /v1/completions; openai = /v1/chat/completions.'),
-  baseURL: z.string().required().description('Server root, e.g. http://100.64.0.5:8103 or https://api-7b.rwkvos.com.'),
+  baseURL: z.string().required().description('Server root, e.g. http://127.0.0.1:8103 or https://api-7b.rwkvos.com.'),
   model: z.string().required().description('Upstream model id.'),
   apiKey: z.string().description('OpenAI or iRWKV bearer key or rwkv_lightning password.'),
   headers: z.dict(z.string()).description('Extra request headers (Cloudflare Access service token).'),

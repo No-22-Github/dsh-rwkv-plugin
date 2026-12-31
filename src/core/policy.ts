@@ -300,7 +300,9 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
   const start = currentTurnStart(history)
   const gateStart = Math.max(start, options.duplicateFrom ?? start)
   const first = history[start]
-  const calls = new Map<string, { name: string; key: string; mutating: boolean; file: string }>()
+  const calls = new Map<string, { name: string; key: string; mutating: boolean; file: string; url?: string }>()
+  const unverifiedFetches = new Map<string, string>()
+  const retriedSources = new Set<string>()
   const successKeys = new Set<string>()
   const failedEpochs = new Map<string, number>()
   const failedEditFiles = new Map<string, string>()
@@ -324,6 +326,7 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
         key: callKey(item.name, item.args),
         mutating: isMutatingCall(item.name, item.args),
         file: targetFileSuffix(item.name, item.args),
+        ...(item.name === 'web_fetch' && typeof item.args.url === 'string' ? { url: item.args.url.split('#')[0]! } : {}),
       })
     }
     if (item.kind !== 'result') continue
@@ -336,12 +339,14 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
     results.push({ name: item.name, ok: item.ok })
     workspaceSteps++
     if (index < gateStart) continue
+    unverifiedFetches.delete(key)
     if (item.ok) {
       if (mutating) {
         successKeys.clear()
         epochKeyCounts.clear()
         readKeys.clear()
         failedEditFiles.clear()
+        unverifiedFetches.clear()
       }
       if (READ_TOOLS.has(calledName) && file !== '') {
         // Re-reading file F unlocks retrying an edit on F that was previously blocked
@@ -362,6 +367,18 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
       }
       const maskedInPlace = item.text.startsWith(FOLDED_OUTPUT_MARKER) || (options.maskedCallIds?.has(item.id) ?? false)
       if (!maskedInPlace) {
+        // A newly cited source changes fetch eligibility. The broker still enforces access.
+        if (calledName === 'web_search' && unverifiedFetches.size) {
+          const links = new Set(Array.from(item.text.matchAll(/^- \[.*?\]\((https:\/\/\S+)\)(?=[ \t]+—|[ \t]*$)/gm),
+            match => match[1]!.split('#')[0]!))
+          for (const [fetchKey, source] of unverifiedFetches) {
+            if (!links.has(source)) continue
+            epochKeyCounts.delete(fetchKey)
+            failedEpochs.delete(fetchKey)
+            unverifiedFetches.delete(fetchKey)
+            retriedSources.add(source)
+          }
+        }
         successKeys.add(key)
         epochKeyCounts.set(key, (epochKeyCounts.get(key) ?? 0) + 1)
         if (READ_TOOLS.has(calledName)) readKeys.set(key, file)
@@ -375,6 +392,11 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
       consecutiveFailures = 0
     } else {
       failedEpochs.set(key, successfulCalls)
+      const url = calls.get(item.id)?.url
+      if (url && !retriedSources.has(url) && !successKeys.has(key) &&
+          /^(?:Error:\s*)?(?:DeepSeek API error \(HTTP 422\):\s*)?\[SOURCE_NOT_VERIFIED\]/.test(item.text)) {
+        unverifiedFetches.set(key, url)
+      }
       epochKeyCounts.set(key, (epochKeyCounts.get(key) ?? 0) + 1)
       lastCallKey = key
       lastCallOk = false
