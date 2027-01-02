@@ -1,6 +1,20 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { providerOfExec, type AgentLike } from './dsh-host.ts'
+
+interface ServiceRegistryLike {
+  readonly store: Record<symbol, { readonly name?: string; readonly value?: object; readonly ctx: Context } | undefined>
+  _getImpl(name: string, strict?: boolean): unknown
+}
+
+const SERVICES_KEY = (Context as unknown as { readonly services?: symbol }).services
+
+// Cordis 4.3+ exposes the service registry on `ctx[Context.services]` and
+// deprecates `ctx.reflect`; keep the `ctx.reflect` fallback for older hosts.
+function serviceRegistry(ctx: Context): ServiceRegistryLike {
+  const record = ctx as unknown as Record<symbol, ServiceRegistryLike | undefined> & { readonly reflect: ServiceRegistryLike }
+  return (SERVICES_KEY !== undefined ? record[SERVICES_KEY] : undefined) ?? record.reflect
+}
 
 type Method = (this: object, ...args: unknown[]) => unknown
 const guards = new WeakMap<object, { routes: Set<readonly string[]>; restore(): void }>()
@@ -58,13 +72,14 @@ export function installCompactionGuard(ctx: Context, providers: readonly string[
   // Presets can mount an isolated engine after the provider starts.
   const active = new Map<object, () => void>()
   function refresh() {
-    const store = ctx.reflect.store
+    const services = serviceRegistry(ctx)
+    const store = services.store
     const current = new Set<object>()
     for (const key of Object.getOwnPropertySymbols(store)) {
       const impl = store[key]
       if (impl?.name !== 'compaction' || !impl.value) continue
       // Separate LLM registries may reuse the same provider name.
-      if (impl.ctx.reflect._getImpl('llm', false) !== ctx.reflect._getImpl('llm', false)) continue
+      if (serviceRegistry(impl.ctx)._getImpl('llm', false) !== services._getImpl('llm', false)) continue
       current.add(impl.value)
       if (!active.has(impl.value)) active.set(impl.value, guard(impl.value, providers))
     }

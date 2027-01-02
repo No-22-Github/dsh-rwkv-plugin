@@ -9,7 +9,7 @@
 
 ## 快速安装与开发命令
 
-> 验证版本为 **dsh-v0.4.0-alpha.1**。安装与升级步骤见 [INSTALL.md](INSTALL.md)。
+> 验证版本为 **dsh-v0.4.1-alpha.2**。安装与升级步骤见 [INSTALL.md](INSTALL.md)。
 
 - **DSH 桌面端安装（npm，推荐）**：侧栏**插件 → 添加插件**，填入 `dsh-rwkv-plugin`，安装后启用；在**设置 → RWKV Agent** 添加后端地址与模型即可。（如需跟踪最新提交，也可填 `github:No-22-Github/dsh-rwkv-plugin`。）
 - **DSH CLI 安装**：`pnpm dsh plugin --profile web add dsh-rwkv-plugin`
@@ -35,7 +35,7 @@ npm run smoke       # 冒烟检查
 
 旧配置升级请先看[迁移说明](INSTALL.md#旧配置迁移)。
 
-本次验证基于 DSH [dsh-v0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.1)，对应 `.github/ci/dsh-ref` 的提交。运行参数通过宿主 ConfigForm 一次提交，配置冲突时保留草稿。仅支持单字段写入的旧宿主会依次保存。
+本次验证基于 DSH [dsh-v0.4.1-alpha.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.1-alpha.2)，对应 `.github/ci/dsh-ref` 的提交。运行参数通过宿主 ConfigForm 一次提交，配置冲突时保留草稿。仅支持单字段写入的旧宿主会依次保存。
 
 常用默认值见 `src/core/defaults.ts`。
 

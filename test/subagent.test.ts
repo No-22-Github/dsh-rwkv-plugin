@@ -31,9 +31,10 @@ test('rwkv_agent follows live local ID selection and disappears when disabled or
   let enabled = true
   let id = ''
   let models = [first, second]
-  const owner = await root.plugin((ctx: Context) => installSubagent(ctx, {
+  const owner = root.plugin((ctx: Context) => installSubagent(ctx, {
     ...config, models: { get: () => models }, exposeAsSubagent: { get: () => enabled }, subagentModelId: { get: () => id },
   }))
+  await owner
   const refresh = async () => {
     owner.ctx.emit('loader/volatile-update', [['models']])
     await setImmediate()

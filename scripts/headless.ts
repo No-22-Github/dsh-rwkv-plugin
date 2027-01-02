@@ -270,6 +270,13 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
   ...modelRows.map(row => `${indent}  ${row}`),
   '- id: session-title-llm',
   '  disabled: true',
+  // DSH >=0.4.1 switches the headless bundle from native tools to PTC. Keep the
+  // native tool registry active so RWKV receives its mapped tools; older DSH
+  // releases without these entry ids skip unknown patch targets cleanly.
+  '- id: tool-registry-native',
+  '  disabled: false',
+  '- id: tool-registry-ptc',
+  '  disabled: true',
   // Older headless profiles have no agent-presets service, so the plugin's
   // preset and its rwkv_agent delegate tool cannot activate there; say so up front.
   ...(values.installed ? ['- id: preset-rwkv', '  disabled: true'] : []),

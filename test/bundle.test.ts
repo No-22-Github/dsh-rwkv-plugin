@@ -3,14 +3,22 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+const headless = readFileSync(new URL('../scripts/headless.ts', import.meta.url), 'utf8')
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
   exports?: Record<string, string>
+  engines?: Record<string, string>
 }
 
 test('bundle: retired tools have no preset mounts or package exports', () => {
   assert.doesNotMatch(patch, /edit_lines|todo_plan|todo_update|rwkv-edit-lines|rwkv-todo|dsh-rwkv-plugin\/(?:line-edit|todo)/)
   assert.equal(manifest.exports?.['./line-edit'], undefined)
   assert.equal(manifest.exports?.['./todo'], undefined)
+})
+
+test('bundle: DSH 0.4.x engine range and headless native tool registry patch', () => {
+  assert.equal(manifest.engines?.dsh, '>=0.2.2-alpha.3 <0.5.0')
+  assert.match(headless, /'- id: tool-registry-native',\s*'  disabled: false'/)
+  assert.match(headless, /'- id: tool-registry-ptc',\s*'  disabled: true'/)
 })
 
 test('bundle: the developer panel switches auto-fold on live fields', () => {

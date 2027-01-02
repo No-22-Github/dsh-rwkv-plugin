@@ -22,9 +22,10 @@ test('native compaction follows the destination route, including isolated servic
   ctx.provide('llm', {})
   const base = new Engine()
   ctx.provide('compaction', base)
-  const fiber = await ctx.plugin({ apply(scope: Context) {
+  const fiber = ctx.plugin({ apply(scope: Context) {
     installCompactionGuard(scope, ['rwkv', 'custom'])
   } })
+  await fiber
   const isolated = ctx.isolate('compaction', Symbol('preset'))
   const preset = new Engine()
   const dispose = isolated.provide('compaction', preset)

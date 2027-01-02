@@ -18,13 +18,27 @@ const delegate = {
   },
 }
 
+interface ChildFiberLike {
+  update(config: string, noSave?: boolean): unknown
+}
+
+// Cordis 4.3+ deprecates `ctx.plugin()` in favor of `ctx.use()`. Check `'use' in ctx`
+// first so older Cordis context proxies do not throw on an undeclared property read.
+function mountDelegate(ctx: Context, model: string): ChildFiberLike {
+  if ('use' in ctx) {
+    const use = (ctx as unknown as { use?: (plugin: typeof delegate, config: string) => ChildFiberLike }).use
+    if (typeof use === 'function') return use(delegate, model)
+  }
+  return ctx.plugin(delegate, model)
+}
+
 export function installSubagent(ctx: Context, config: Config): void {
   if (!config.providers.includes('rwkv')) return
   const target = () => config.exposeAsSubagent.get()
     ? selectSubagentModel(config.models.get(), config.subagentModelId.get()) ?? ''
     : ''
   let model = target()
-  const child = ctx.plugin(delegate, model)
+  const child = mountDelegate(ctx, model)
   ctx.on('loader/volatile-update', () => {
     const next = target()
     if (next === model) return
